@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 import httpx
+import memoire
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
@@ -39,6 +40,11 @@ def check_code(code: str):
 
 def log(jid, msg):
     print(f"[scan {jid}] {msg}", flush=True)
+
+
+def partiel(jid, **kw):
+    with LOCK:
+        JOBS.setdefault(jid, {}).setdefault("partiel", {}).update(kw)
 
 
 def set_job(jid, **kw):
@@ -311,7 +317,7 @@ def llm_json(prompt: str, jid: str) -> dict:
 
 
 def transcribe(video: Path, jid: str) -> str:
-    set_job(jid, step="Transcription de l'audio")
+    set_job(jid, step="Transcription de l'audio", progress=15)
     audio = video.with_name("audio.mp3")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-t", str(MAX_SECONDS),
                     "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", str(audio)], check=True, timeout=300)
@@ -430,7 +436,8 @@ Identifie aussi la grande question politique de la vidéo.
 Réponds uniquement en JSON :
 {{"politique": true, "titre": "phrase la plus marquante, 8 à 20 mots", "orateur": "nom ou 'Voix non identifiée'",
 "format": "ex : Analyse face caméra sur les sondages", "resume": "3 phrases",
-"phrases": [{{"citation": "...", "titre_court": "5 à 8 mots", "type": "fait|opinion|hors_note", "requete": "..."}}],
+"phrases": [{{"citation": "...", "titre_court": "5 à 8 mots", "type": "fait|opinion|hors_note", "requete": "...",
+  "personnes": ["Nom Prénom des personnalités ou partis dont parle la phrase, ex : Jordan Bardella, RN"]}}],
 "question_principale": "question politique en une phrase",
 "requete_positions": "requête pour trouver les positions des partis sur cette question"}}
 Si la vidéo n'est pas politique : {{"politique": false, "resume": "..."}}"""
@@ -441,7 +448,9 @@ Date du jour : {today}. Vidéo : {meta}
 Transcription :
 \"\"\"{transcript}\"\"\"
 
-Phrases à traiter (avec résultats de recherche web numérotés) :
+Phrases à traiter, avec les résultats numérotés. Les codes [M..] viennent de la MÉMOIRE de l'application :
+ce sont des faits déjà vérifiés avec une vraie source. Si c'est la même affirmation, reprends leur verdict et
+cite le code M ; sinon ignore-les. Les codes [S..] sont des résultats de recherche web.
 {items}
 
 Résultats de recherche sur les positions politiques autour de : « {question} »
@@ -470,6 +479,13 @@ Réponds uniquement en JSON :
 "a_verifier": {{"index": 0, "resume": "1 phrase"}}}}"""
 
 
+def _maj_phrase(jid, i, **kw):
+    with LOCK:
+        ph = JOBS.get(jid, {}).get("partiel", {}).get("phrases", [])
+        if 0 <= i < len(ph):
+            ph[i].update(kw)
+
+
 def dicts(x) -> list:
     return [i for i in (x if isinstance(x, list) else []) if isinstance(i, dict)]
 
@@ -493,23 +509,52 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         raise RuntimeError("Aucune parole détectée dans la vidéo.")
     meta_txt = json.dumps({k: v for k, v in meta.items() if v and k != "lien"}, ensure_ascii=False)[:2000]
 
-    set_job(jid, step="Repérage des affirmations")
+    set_job(jid, step="Repérage des affirmations", progress=30)
+    partiel(jid, transcription=transcript[:600])
     base = llm_json(PROMPT_EXTRACT.format(meta=meta_txt, transcript=transcript[:12000]), jid)
     base["transcription"] = transcript
     if base.get("politique") is False:
         return base
     phrases = dicts(base.get("phrases"))[:12]
 
-    set_job(jid, step="Recherche de sources sur le web")
-    pool, items = {}, []
+    set_job(jid, step="Recherche dans la mémoire et sur le web", progress=40)
+    partiel(jid, titre=base.get("titre", ""), orateur=base.get("orateur", ""),
+            phrases=[{"titre": p.get("titre_court", ""), "type": p.get("type", ""), "etat": "attente"}
+                     for p in phrases])
+    pool, items, n_mem = {}, [], 0
+    orateur = base.get("orateur") or ""
     for i, p in enumerate(phrases):
+        p["personnes"] = strs(p.get("personnes"))
         line = f"[{i}] ({p.get('type')}) « {p.get('citation', '')} »"
-        if p.get("type") in ("fait", "opinion") and p.get("requete"):
+        hits = []
+        set_job(jid, progress=40 + int(35 * i / max(1, len(phrases))))
+        _maj_phrase(jid, i, etat="recherche")
+        if p.get("type") == "fait":
+            try:
+                noms = p["personnes"] + ([orateur] if "identifi" not in orateur.lower() else [])
+                hits = memoire.chercher(noms, p.get("citation", "") + " " + p.get("titre_court", ""))
+            except Exception as e:
+                log(jid, "mémoire indisponible : " + str(e)[:200])
+        for h in hits:
+            code = f"M{len(pool) + 1}"
+            src0 = (h["sources"] or [{}])[0]
+            pool[code] = {"titre": src0.get("titre", ""), "url": src0.get("url", ""), "memoire": h["sources"]}
+            line += (f"\n   {code} : déjà vérifié le {h['date']} : « {h['affirmation']} » → {h['verdict']} "
+                     f"({h['note']}/10). {' '.join(h['explication'])[:300]}")
+            n_mem += 1
+        if hits:
+            _maj_phrase(jid, i, etat="memoire", verdict=hits[0]["verdict"], note=hits[0]["note"])
+        nb_src = 0
+        if p.get("type") in ("fait", "opinion") and p.get("requete") and not hits:
             for r in web_search(p["requete"]):
+                nb_src += 1
                 code = f"S{len(pool) + 1}"
                 pool[code] = r
                 line += f"\n   {code} : {r['titre']} — {r['extrait']}"
         items.append(line)
+        if not hits:
+            _maj_phrase(jid, i, etat="sources" if p.get("type") in ("fait", "opinion") else "ignoree", sources=nb_src)
+    set_job(jid, step="Recherche des positions des autres camps", progress=75)
     pos_lines = []
     for q in filter(None, [base.get("requete_positions"),
                            (base.get("question_principale") or "") + " position partis 2027"]):
@@ -520,7 +565,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
 
     log(jid, f"recherche web : {len(pool)} résultats ; erreurs : {SEARCH_ERRORS[-3:]}")
     SEARCH_ERRORS.clear()
-    set_job(jid, step="Vérification et notation des faits")
+    set_job(jid, step="Vérification et notation des faits", progress=82)
     v = llm_json(PROMPT_VERDICT.format(
         today=time.strftime("%d/%m/%Y"), meta=meta_txt, transcript=transcript[:8000],
         items="\n".join(items), question=base.get("question_principale", ""),
@@ -530,8 +575,11 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         out = []
         for c in codes or []:
             c = str(c).strip("[] ")
-            if c in pool and pool[c] not in out:
-                out.append({"titre": pool[c]["titre"], "url": pool[c]["url"]})
+            if c not in pool:
+                continue
+            for s0 in pool[c].get("memoire") or [{"titre": pool[c]["titre"], "url": pool[c]["url"]}]:
+                if s0.get("url") and s0 not in out:
+                    out.append({"titre": s0.get("titre", ""), "url": s0["url"]})
         return out
 
     for x in dicts(v.get("phrases")):
@@ -562,7 +610,8 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
 
     base.update(phrases=phrases, opinions=opinions, autres_camps=camps,
                 candidats_2027=dicts(v.get("candidats_2027")), a_verifier=a_verifier,
-                sources_web=[{"titre": r["titre"], "url": r["url"]} for r in pool.values()])
+                sources_web=[{"titre": r["titre"], "url": r["url"]} for r in pool.values() if r.get("url")],
+                memoire={"retrouves": n_mem})
     with LOCK:
         base["modeles"] = list(dict.fromkeys(JOBS.get(jid, {}).get("modeles", [])))
     return base
@@ -573,7 +622,7 @@ def run_job(jid: str, url: str | None = None, upload_path: Path | None = None, m
     try:
         meta = meta or {}
         if url:
-            set_job(jid, status="running", step="Récupération de la vidéo")
+            set_job(jid, status="running", step="Récupération de la vidéo", progress=5)
             try:
                 video, meta = download(url, workdir)
             except Exception as e:
@@ -590,13 +639,21 @@ def run_job(jid: str, url: str | None = None, upload_path: Path | None = None, m
                     log(jid, "embed a échoué : " + str(e2)[:500])
                     raise RuntimeError("BLOQUE:" + msg[:200] + " | embed : " + str(e2)[:150])
         else:
+            set_job(jid, status="running", step="Vidéo reçue", progress=10)
             video = upload_path
         data = analyse(video, meta, jid)
         data["meta"] = meta
         if data.get("politique") is False:
             set_job(jid, status="done", step="Terminé", result=data)
             return
-        set_job(jid, status="done", step="Terminé", result=compute_score(data))
+        result = compute_score(data)
+        try:
+            n = memoire.enregistrer(result, (meta or {}).get("lien", ""))
+            result.setdefault("memoire", {})["ajoutes"] = n
+            log(jid, f"mémoire : {result['memoire'].get('retrouves', 0)} retrouvés, {n} ajoutés")
+        except Exception as e:
+            log(jid, "mémoire non enregistrée : " + str(e)[:200])
+        set_job(jid, status="done", step="Terminé", result=result, progress=100)
     except Exception as e:
         msg = str(e)
         import traceback
@@ -693,6 +750,45 @@ def diag(code: str = "", q: str = "sondage présidentielle 2022 Mélenchon résu
     res = web_search(q)
     return JSONResponse({"resultats": res, "erreurs": list(SEARCH_ERRORS), "groq": bool(GROQ_KEY),
                          "gemini": bool(GEMINI_KEY)}, media_type="application/json; charset=utf-8")
+
+
+@app.get("/api/memoire")
+def api_memoire(code: str = "", personne: str = ""):
+    check_code(code)
+    if personne:
+        return {"personne": personne, "faits": memoire.fichier(personne)}
+    return {"permanente": memoire.permanente(), "fichiers": memoire.fichiers()}
+
+
+@app.get("/memoire", response_class=HTMLResponse)
+def page_memoire(code: str = "", personne: str = ""):
+    check_code(code)
+    import html as H
+    e = H.escape
+    css = ("<style>body{font:17px/1.5 system-ui,sans-serif;margin:0;background:#f3f1ec;color:#16181d}"
+           ".w{max-width:640px;margin:0 auto;padding:16px;display:grid;gap:12px}.c{background:#fff;border-radius:16px;"
+           "padding:14px 16px;border:1px solid #e4e1da}a{color:#2f3dbf}.m{color:#6a6f7a;font-size:14px}"
+           "h1{font-size:26px;margin:4px 0}</style>")
+    q = f"code={e(code)}"
+    if personne:
+        rows = memoire.fichier(personne)
+        nom = rows[0]["nom"] if rows else personne
+        items = "".join(
+            f"<div class='c'><b>{e(r['verdict'])} · {r['note']}/10</b> — {e(r['titre'] or '')}<br>"
+            f"<i>« {e(r['affirmation'])} »</i><div class='m'>{e(' '.join(r['explication']))}</div>"
+            + "".join(f"<div class='m'>↗ <a href='{e(s['url'])}'>{e(s.get('titre') or s['url'])}</a></div>"
+                      for s in r["sources"] if str(s.get("url", "")).startswith("https://"))
+            + f"<div class='m'>Vérifié le {e(r['date'])} · vu {r['vu']} fois</div></div>" for r in rows)
+        body = f"<a href='/memoire?{q}'>← Tous les fichiers</a><h1>Fichier {e(nom)}</h1>{items or '<p>Vide.</p>'}"
+    else:
+        fs = memoire.fichiers()
+        note = ("" if memoire.permanente() else
+                "<div class='c m'>Mémoire temporaire : elle s'efface quand le serveur redémarre. "
+                "Ajoute une base Postgres gratuite (DATABASE_URL) pour la garder.</div>")
+        lis = "".join(f"<div class='c'><a href='/memoire?{q}&personne={e(f['personne'])}'>{e(f['nom'])}</a>"
+                      f" <span class='m'>· {f['faits']} faits</span></div>" for f in fs)
+        body = f"<a href='/'>← Accueil</a><h1>Mémoire</h1>{note}{lis or '<p>Aucun fait enregistré pour le moment.</p>'}"
+    return f"<!DOCTYPE html><html lang='fr'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Mémoire PolitiScan</title>{css}<div class='w'>{body}</div></html>"
 
 
 @app.get("/healthz")

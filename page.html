@@ -49,17 +49,42 @@ label{font-weight:600;display:block;margin-bottom:6px}
     <p id="homeerr" class="small" style="color:var(--rouge);margin:0" role="alert"></p>
   </div>
   <div class="card stack" id="hist"></div>
+  <a class="btn ghost" id="memlink" href="/memoire" style="text-align:center;text-decoration:none;background:var(--soft);color:var(--ink)">Voir la mémoire (fichiers par personnalité)</a>
 </section>
 
 <style>
-.wait{text-align:center;padding:40px 18px}
-.spin{width:48px;height:48px;border-radius:50%;border:5px solid var(--soft);border-top-color:var(--accent);margin:0 auto 18px;animation:sp 1s linear infinite}
-@keyframes sp{to{transform:rotate(360deg)}}
+.wait{display:grid;gap:14px}
+.bar{height:12px;border-radius:99px;background:var(--soft);overflow:hidden}
+.bar>i{display:block;height:100%;width:2%;border-radius:99px;background:linear-gradient(90deg,var(--accent),color-mix(in srgb,var(--accent) 55%,#fff));transition:width .8s ease}
+.pct{font:800 30px var(--display);font-variant-numeric:tabular-nums;white-space:nowrap}
+.steps{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.steps li{display:flex;gap:10px;align-items:center;color:var(--mute)}
+.steps li b{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:13px;background:var(--soft);flex:none}
+.steps li.on{color:var(--ink);font-weight:600}.steps li.on b{background:var(--accent);color:#fff;animation:pu 1.2s ease-in-out infinite}
+.steps li.ok b{background:var(--vert);color:#fff}
+@keyframes pu{50%{transform:scale(1.15)}}
+.tip{background:var(--soft);border-radius:14px;padding:12px 14px;font-size:15px}
+.live{display:grid;gap:6px}
+.live .row{display:flex;justify-content:space-between;gap:10px;align-items:center;border-top:1px solid var(--line);padding:8px 0;font-size:15px}
+.chip{font-size:13px;font-weight:700;padding:3px 9px;border-radius:99px;white-space:nowrap}
+.dots::after{content:"";animation:dt 1.4s steps(4) infinite}@keyframes dt{0%{content:""}25%{content:"."}50%{content:".."}75%{content:"..."}}
 </style>
-<section id="wait" class="card wait" hidden>
-  <div class="spin" aria-hidden="true"></div>
-  <h2 id="step">Récupération de la vidéo</h2>
-  <p class="mute small">Compte environ une minute. Le premier scan de la journée peut prendre une minute de plus, le temps que le serveur se réveille.</p>
+<section id="wait" class="wait" hidden>
+  <div class="card stack">
+    <div style="display:flex;justify-content:space-between;align-items:baseline"><h2 id="step">Récupération de la vidéo</h2><span class="pct" id="pct">0 %</span></div>
+    <div class="bar" role="progressbar" aria-label="Avancement du scan"><i id="barfill"></i></div>
+    <ol class="steps" id="steps"></ol>
+    <div class="tip" id="tip"></div>
+  </div>
+  <div class="card stack" id="livebox" hidden>
+    <div class="small mute" id="liveorateur"></div>
+    <h3 id="livetitre"></h3>
+    <div class="live" id="live"></div>
+  </div>
+  <div class="card stack" id="transbox" hidden>
+    <div class="small mute">Ce qui est dit (début)</div>
+    <div id="trans" style="font-size:15px"></div>
+  </div>
 </section>
 
 <section id="err" class="card stack" hidden>
@@ -129,6 +154,7 @@ async function home(){
   show("home");
   const cfg=await fetch("/api/config").then(r=>r.json()).catch(()=>({}));
   if(cfg.code_requis){$("#codebox").hidden=false;$("#code").value=store.get("code")||""}
+  $("#memlink").onclick=e=>{e.preventDefault();location.href="/memoire?code="+encodeURIComponent($("#code").value||store.get("code")||"")};
   const p=new URLSearchParams(location.search).get("url");if(p)$("#url").value=p;
   $("#go").onclick=async()=>{
     $("#homeerr").textContent="";store.set("code",$("#code").value);
@@ -153,16 +179,55 @@ async function home(){
 }
 
 /* ---------- attente ---------- */
+const ETAPES=[[0,"Récupération de la vidéo"],[15,"Transcription de l'audio"],[30,"Repérage des affirmations"],[40,"Recherche dans la mémoire et sur le web"],[75,"Positions des autres camps"],[82,"Vérification et notation"],[100,"Fiche prête"]];
+const ASTUCES=["On sépare les faits (vérifiables) des opinions (débat) : seuls les faits sont notés.",
+"Chaque fait est cherché dans la mémoire de l'appli avant d'aller sur le web : les sujets déjà vus vont plus vite.",
+"Les sources viennent de Google Actualités, de la presse et de Wikipédia.",
+"La note globale est la moyenne des faits vérifiables. Une phrase « Invérifiable » ne compte pas.",
+"Barème : Vrai 9-10 · Plutôt vrai 7-8 · Approximatif 5-6 · Trompeur 3-4 · Faux 1-2.",
+"Les notes portent sur des phrases, jamais sur la personne.",
+"Astuce : ouvre toujours la source d'un fait « Faux » avant de le partager."];
+let shown=0,target=0,tipI=0;
+function anim(){ // la barre avance doucement entre deux étapes, sans jamais dépasser la suivante
+  const next=(ETAPES.find(e=>e[0]>target)||[99])[0];
+  if(shown<target)shown=Math.min(target,shown+2);else if(shown<next-2)shown+=0.15;
+  $("#barfill").style.width=shown+"%";$("#pct").textContent=Math.floor(shown)+" %";
+}
+function verdictChip(v,n){const c=noteCol(n);return`<span class="chip c-${c}">${esc(v)}${n!=null?" · "+n+"/10":""}</span>`}
+function renderWait(j){
+  target=Math.max(target,j.progress||0);
+  $("#step").innerHTML=esc(j.step||"Analyse en cours")+'<span class="dots"></span>';
+  $("#steps").innerHTML=ETAPES.slice(0,-1).map((e,i)=>{const fin=ETAPES[i+1][0];const st=target>=fin?"ok":target>=e[0]?"on":"";return`<li class="${st}"><b>${st==="ok"?"✓":i+1}</b>${esc(e[1])}</li>`}).join("");
+  const P=j.partiel||{};
+  if(P.transcription){$("#transbox").hidden=false;$("#trans").textContent="« "+P.transcription+(P.transcription.length>=600?"…":"")+" »"}
+  if(P.phrases&&P.phrases.length){
+    $("#livebox").hidden=false;$("#livetitre").textContent=P.titre?"« "+P.titre+" »":"";
+    $("#liveorateur").textContent=(P.orateur||"")+" · "+P.phrases.filter(p=>p.type==="fait").length+" faits à vérifier";
+    $("#live").innerHTML=P.phrases.map(p=>{let r;
+      if(p.etat==="memoire")r=`<span class="small mute">déjà vérifié</span> ${verdictChip(p.verdict,p.note)}`;
+      else if(p.type==="hors_note"||p.etat==="ignoree")r=`<span class="chip c-gris">hors note</span>`;
+      else if(p.type==="opinion")r=p.etat==="sources"?`<span class="chip c-gris">opinion · ${p.sources||0} sources</span>`:`<span class="chip c-gris">opinion</span>`;
+      else if(p.etat==="sources")r=`<span class="chip c-gris">${p.sources||0} sources trouvées</span>`;
+      else if(p.etat==="recherche")r=`<span class="small mute dots">recherche</span>`;
+      else r=`<span class="small mute">en attente</span>`;
+      return`<div class="row"><span>${esc(p.titre)}</span>${r}</div>`}).join("");
+  }
+}
 async function poll(id){
-  show("wait");
+  show("wait");shown=0;target=0;
+  $("#tip").textContent=ASTUCES[0];
+  const ta=setInterval(anim,250),tt=setInterval(()=>{tipI=(tipI+1)%ASTUCES.length;$("#tip").textContent=ASTUCES[tipI]},6000);
+  try{await pollLoop(id)}finally{clearInterval(ta);clearInterval(tt)}
+}
+async function pollLoop(id){
   for(;;){
     const r=await fetch("/api/job/"+encodeURIComponent(id)).catch(()=>null);
     const j=r?await r.json().catch(()=>null):null;
     if(!j||j.status==="missing"){$("#errmsg").textContent="Ce scan n'existe plus (le serveur a redémarré). Relance-le.";show("err");return}
     if(j.status==="error"){$("#errmsg").textContent=j.error;$("#errdetail").textContent=j.detail||"";$("#errblock").hidden=!j.blocked;show("err");return}
     if(j.status==="done"){render(j.result,id);return}
-    $("#step").textContent=j.step||"Analyse en cours";
-    await new Promise(r=>setTimeout(r,2500));
+    renderWait(j);
+    await new Promise(r=>setTimeout(r,1500));
   }
 }
 
@@ -229,6 +294,7 @@ function render(d,id){
     <div class="item">${S.nb_phrases} phrases : ${S.nb_notees} notées, ${S.nb_phrases-S.nb_notees} hors note. Seuls les faits vérifiables sont notés ; les opinions ne comptent pas dans la note.</div>
     <div class="item">Chaque phrase : Vrai 9-10 · Plutôt vrai 7-8 · Approximatif 5-6 · Trompeur 3-4 · Faux 1-2 · Invérifiable non noté. Note globale : 8 à 10 Fiable · 6 à 7,9 À nuancer · 4 à 5,9 Douteux · moins de 4 Trompeur. Les notes portent sur des phrases, pas sur la personne.</div>
     <div class="item small mute">Analyse produite par une IA${(d.modeles||[]).length?" ("+esc(d.modeles.join(", "))+")":""} à partir de la transcription et d'une recherche web. Les textes et graphiques affichés à l'écran ne sont pas lus. L'IA peut se tromper : ouvre les sources avant de partager.</div>
+    ${d.memoire?`<div class="item">Mémoire : ${d.memoire.retrouves||0} fait(s) retrouvé(s) déjà vérifiés, ${d.memoire.ajoutes||0} ajouté(s) à la mémoire. <a href="/memoire?code=${encodeURIComponent(store.get("code")||new URLSearchParams(location.search).get("code")||"")}">Voir la mémoire</a></div>`:""}
     ${(d.sources_web||[]).length?`<div class="item"><b>${d.sources_web.length} sources web consultées</b>${srcList(d.sources_web)}</div>`:""}`);
   html+=`<div class="tools"><button class="ghost" id="copy">Copier le résumé</button><a class="btn" href="/" style="text-align:center;text-decoration:none">Nouveau scan</a></div>`;
   F.innerHTML=html;
