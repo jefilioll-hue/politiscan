@@ -73,6 +73,8 @@ def compute_score(result: dict) -> dict:
     notes = []
     for p in result.get("phrases", []):
         n = p.get("note")
+        if str(p.get("verdict", "")).lower().startswith("invérifiable"):
+            n = None
         if p.get("type") == "fait" and isinstance(n, (int, float)):
             p["note"] = max(1, min(10, round(n)))
             notes.append(p["note"])
@@ -310,15 +312,18 @@ def transcribe(video: Path, jid: str) -> str:
     raise RuntimeError("Transcription impossible. " + " | ".join(errors[-3:]))
 
 
+SEARCH_ERRORS: list = []
+
+
 def web_search(query: str, n: int = 4) -> list:
     out = []
     try:
         from ddgs import DDGS
-        for r in DDGS().text(query, region="fr-fr", max_results=n) or []:
+        for r in DDGS().text(query, region="fr-fr", max_results=n, backend="auto") or []:
             if r.get("href", "").startswith("https://"):
                 out.append({"titre": r.get("title", ""), "url": r["href"], "extrait": (r.get("body") or "")[:260]})
-    except Exception:
-        pass
+    except Exception as e:
+        SEARCH_ERRORS.append("ddgs : " + str(e)[:150])
     if len(out) < 2:  # secours : Wikipédia
         try:
             r = httpx.get("https://fr.wikipedia.org/w/api.php", timeout=20, headers={"User-Agent": "PolitiScan/1.0"},
@@ -327,8 +332,8 @@ def web_search(query: str, n: int = 4) -> list:
                 out.append({"titre": "Wikipédia : " + s["title"],
                             "url": "https://fr.wikipedia.org/wiki/" + s["title"].replace(" ", "_"),
                             "extrait": re.sub(r"<[^>]+>", "", s.get("snippet", ""))[:260]})
-        except Exception:
-            pass
+        except Exception as e:
+            SEARCH_ERRORS.append("wikipedia : " + str(e)[:150])
     return out[:n]
 
 
@@ -369,8 +374,11 @@ Résultats de recherche sur les positions politiques autour de : « {question} �
 Consignes :
 - Pour chaque "fait" : note de 1 à 10 (10 = exact) et verdict parmi Exact, Globalement exact, Approximatif,
   Trompeur, Inexact, Invérifiable. Appuie-toi d'abord sur les résultats fournis, que tu cites par leur code [S..].
-  Tu peux utiliser tes connaissances, mais signale-le dans l'explication ("d'après les données connues").
-  Si rien ne permet de trancher : verdict "Invérifiable" et note null.
+  Si les résultats sont absents ou insuffisants, tranche avec tes connaissances solides (votes à l'Assemblée,
+  dates, durées au pouvoir, chiffres publics connus) et écris "D'après les données connues" dans l'explication.
+  "Invérifiable" (note null) est réservé aux affirmations qu'aucune source ni connaissance fiable ne permet
+  de juger, par exemple une citation privée ou un événement postérieur à tes connaissances sans source fournie.
+  Une phrase imprécise mais globalement juste n'est pas "Invérifiable" : note-la.
 - Pour chaque "opinion" : question de fond, statut ("Débat ouvert" ou "Large consensus"), arguments pour et contre.
 - "autres_camps" : positions réelles et documentées de responsables d'au moins 3 bords différents sur la question.
 - "candidats_2027" : position des principaux candidats déclarés ou pressentis pour 2027, si documentée.
@@ -415,6 +423,8 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             pool[code] = r
             pos_lines.append(f"{code} : {r['titre']} — {r['extrait']}")
 
+    log(jid, f"recherche web : {len(pool)} résultats ; erreurs : {SEARCH_ERRORS[-3:]}")
+    SEARCH_ERRORS.clear()
     set_job(jid, step="Vérification et notation des faits")
     v = llm_json(PROMPT_VERDICT.format(
         today=time.strftime("%d/%m/%Y"), meta=meta_txt, transcript=transcript[:8000],
@@ -575,6 +585,14 @@ def job(jid: str):
 @app.get("/api/config")
 def config():
     return {"code_requis": bool(ACCESS_CODE), "groq": bool(GROQ_KEY), "gemini": bool(GEMINI_KEY)}
+
+
+@app.get("/api/diag")
+def diag(code: str = "", q: str = "sondage présidentielle 2022 Mélenchon résultat"):
+    check_code(code)
+    SEARCH_ERRORS.clear()
+    res = web_search(q)
+    return {"resultats": res, "erreurs": list(SEARCH_ERRORS), "groq": bool(GROQ_KEY), "gemini": bool(GEMINI_KEY)}
 
 
 @app.get("/healthz")
