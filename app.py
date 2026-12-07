@@ -298,10 +298,40 @@ def _groq(model: str, prompt: str) -> str:
     return r.json()["choices"][0]["message"]["content"]
 
 
+_GEM_DISPO = {"liste": None, "quand": 0.0}
+
+
+def modeles_gemini() -> list:
+    """Modèles Gemini réellement disponibles pour la clé (les noms changent avec le temps)."""
+    if _GEM_DISPO["liste"] is not None and time.time() - _GEM_DISPO["quand"] < 6 * 3600:
+        return _GEM_DISPO["liste"]
+    voulus = list(GEMINI_MODELS)
+    try:
+        from google import genai
+        noms = []
+        for m in genai.Client(api_key=GEMINI_KEY).models.list():
+            n = (m.name or "").replace("models/", "")
+            actions = getattr(m, "supported_actions", None) or []
+            if "flash" in n and (not actions or "generateContent" in actions) and not any(
+                    x in n for x in ("image", "tts", "audio", "live", "embedding", "thinking", "exp")):
+                noms.append(n)
+        dispo = [m for m in voulus if m in noms]
+        # puis les autres « flash » : versions stables d'abord, les plus récentes en premier
+        autres = sorted((n for n in noms if n not in dispo), key=lambda n: ("preview" in n, "lite" in n, n), reverse=False)
+        autres = sorted(autres, key=lambda n: ("preview" in n, "lite" in n))
+        liste = (dispo + autres)[:4] or voulus
+        print("modèles Gemini disponibles :", liste, flush=True)
+    except Exception as e:
+        print("liste des modèles Gemini impossible :", str(e)[:150], flush=True)
+        liste = voulus
+    _GEM_DISPO.update(liste=liste, quand=time.time())
+    return liste
+
+
 def llm_json(prompt: str, jid: str) -> dict:
     chain = []
     if GEMINI_KEY:
-        chain += [("gemini", m) for m in GEMINI_MODELS]
+        chain += [("gemini", m) for m in modeles_gemini()]
     if GROQ_KEY:
         chain += [("groq", m) for m in GROQ_MODELS]
     if not chain:
@@ -321,7 +351,7 @@ def llm_json(prompt: str, jid: str) -> dict:
             errors.append(f"{model} : quota atteint")
         except Exception as e:
             errors.append(f"{model} : {str(e)[:120]}")
-    raise RuntimeError("Tous les modèles IA ont échoué. " + " | ".join(errors[-4:]))
+    raise RuntimeError("Tous les modèles IA ont échoué. " + " | ".join(e[:90] for e in errors))
 
 
 def transcribe(video: Path, jid: str) -> str:
@@ -346,7 +376,7 @@ def transcribe(video: Path, jid: str) -> str:
         from google import genai
         client = genai.Client(api_key=GEMINI_KEY)
         f = client.files.upload(file=str(audio), config={"mime_type": "audio/mpeg"})
-        for model in GEMINI_MODELS:
+        for model in modeles_gemini():
             try:
                 r = client.models.generate_content(
                     model=model, contents=[f, "Transcris fidèlement cet audio en français. Texte brut seulement."])
