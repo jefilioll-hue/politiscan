@@ -309,7 +309,8 @@ def modeles_gemini() -> list:
     try:
         from google import genai
         noms = []
-        for m in genai.Client(api_key=GEMINI_KEY).models.list():
+        client = genai.Client(api_key=GEMINI_KEY)
+        for m in client.models.list():
             n = (m.name or "").replace("models/", "")
             actions = getattr(m, "supported_actions", None) or []
             if "flash" in n and (not actions or "generateContent" in actions) and not any(
@@ -317,8 +318,7 @@ def modeles_gemini() -> list:
                 noms.append(n)
         dispo = [m for m in voulus if m in noms]
         # puis les autres « flash » : versions stables d'abord, les plus récentes en premier
-        autres = sorted((n for n in noms if n not in dispo), key=lambda n: ("preview" in n, "lite" in n, n), reverse=False)
-        autres = sorted(autres, key=lambda n: ("preview" in n, "lite" in n))
+        autres = sorted((n for n in noms if n not in dispo), key=lambda n: ("preview" in n, "lite" in n))
         liste = (dispo + autres)[:4] or voulus
         print("modèles Gemini disponibles :", liste, flush=True)
     except Exception as e:
