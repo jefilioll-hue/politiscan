@@ -640,7 +640,8 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                                           or re.search(r"vot|abst|contre|pour", p.get("citation", ""), re.I))) else None
             pr += sources.preuves(p.get("citation", ""), p.get("requete", ""), noms, vote=vote, rapport=ue)
             # pas de vote, fact-check ni source officielle : recherche Google (quota gratuit mensuel)
-            if not any(x["type"] in ("vote", "factcheck", "officiel") for x in pr):
+            # (sauf fact-check publié : les scrutins trouvés par mots-clés ne suffisent pas toujours)
+            if not any(x["type"] == "factcheck" for x in pr):
                 pr = sources.recherche_google(p.get("citation", ""), noms, compteur=memoire.compter) + pr
         tv = [x["titre"][:70] for x in pr if x["type"] == "vote"][:4]
         if vote or tv:
