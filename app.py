@@ -152,7 +152,8 @@ def ajouter_audio(url: str, video: Path, workdir: Path, opts: dict) -> Path:
     import yt_dlp
     o = dict(opts)
     o.pop("merge_output_format", None)
-    o["format"] = "ba/bestaudio"
+    o["format"] = "all"
+    o["ignore_no_formats_error"] = True
     o["quiet"] = True
     with yt_dlp.YoutubeDL(o) as ydl:
         info = ydl.extract_info(url, download=False)
