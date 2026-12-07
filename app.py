@@ -271,7 +271,7 @@ def extract_json(text: str) -> dict:
 def _gemini(model: str, prompt: str) -> str:
     from google import genai
     from google.genai import types
-    client = genai.Client(api_key=GEMINI_KEY, http_options={"timeout": 90000})
+    client = genai.Client(api_key=GEMINI_KEY, http_options={"timeout": 45000})
     try:
         r = client.models.generate_content(
             model=model, contents=prompt,
@@ -309,7 +309,7 @@ def modeles_gemini() -> list:
     try:
         from google import genai
         noms = []
-        client = genai.Client(api_key=GEMINI_KEY, http_options={"timeout": 90000})
+        client = genai.Client(api_key=GEMINI_KEY, http_options={"timeout": 45000})
         for m in client.models.list():
             n = (m.name or "").replace("models/", "")
             actions = getattr(m, "supported_actions", None) or []
@@ -332,7 +332,7 @@ def modeles_gemini() -> list:
 def llm_json(prompt: str, jid: str) -> dict:
     chain = []
     if GEMINI_KEY:
-        chain += [("gemini", m) for m in modeles_gemini()]
+        chain += [("gemini", m) for m in modeles_gemini()[:2]]
     if GROQ_KEY:
         chain += [("groq", m) for m in GROQ_MODELS]
     if not chain:
@@ -351,6 +351,8 @@ def llm_json(prompt: str, jid: str) -> dict:
             COOLDOWN[model] = time.time() + 15 * 60
             errors.append(f"{model} : quota atteint")
         except Exception as e:
+            if "timed out" in str(e).lower() or "timeout" in str(e).lower():
+                COOLDOWN[model] = time.time() + 10 * 60  # modèle trop lent en ce moment : on passe au suivant
             errors.append(f"{model} : {str(e)[:120]}")
     raise RuntimeError("Tous les modèles IA ont échoué. " + " | ".join(e[:90] for e in errors))
 
@@ -375,7 +377,7 @@ def transcribe(video: Path, jid: str) -> str:
                 errors.append(f"{model} : {str(e)[:120]}")
     if GEMINI_KEY:
         from google import genai
-        client = genai.Client(api_key=GEMINI_KEY, http_options={"timeout": 90000})
+        client = genai.Client(api_key=GEMINI_KEY, http_options={"timeout": 45000})
         f = client.files.upload(file=str(audio), config={"mime_type": "audio/mpeg"})
         for model in modeles_gemini():
             try:
