@@ -974,6 +974,8 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     set_job(jid, step="Vérification et notation des faits", progress=78)
     verdicts = {}
     paquets = [faits_idx[k:k + 3] for k in range(0, len(faits_idx), 3)]
+    echec_ia = set()  # faits que l'IA n'a pas pu analyser (quota, panne)
+
     def juger(paquets, attendre=0):
         for n, paquet in enumerate(paquets):
             for i_ in paquet:
@@ -991,6 +993,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                             paquet[pos] if pos < len(paquet) else None)
                     if i is not None:
                         verdicts[i] = x
+                        echec_ia.discard(i)
                         vb = str(x.get("verdict") or "")
                         if vb.lower().startswith("invérifiable"):
                             _maj_phrase(jid, i, etat="verdict", verdict="Invérifiable", note=None,
@@ -1002,6 +1005,9 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                 log(jid, f"paquet {n + 1}/{len(paquets)} : {len(recus)} verdicts reçus pour {len(paquet)} faits")
             except Exception as e:
                 log(jid, "verdict paquet échoué : " + str(e)[:300])
+                for i_ in paquet:
+                    if i_ not in verdicts:
+                        echec_ia.add(i_)
 
     juger(paquets)
     set_job(jid, progress=88)
@@ -1106,10 +1112,33 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                     out.append({"titre": s0.get("titre", ""), "url": s0["url"]})
         return out
 
+    def raison_inverif(i, x):
+        """Pourquoi ce « ? » : pas cherché (IA indisponible), rien trouvé, ou trouvé sans pouvoir trancher."""
+        prs = preuves_par.get(i, [])
+        lus = [pv for pv in prs if pv.get("type") != "raison"]
+        noms = sorted({sources.domaine(pv.get("url", "")) for pv in lus if pv.get("url")})[:4]
+        if not x and i in echec_ia:
+            return {"code": "non_analyse", "titre": "Pas pu être analysé",
+                    "texte": f"{len(lus)} source(s) trouvée(s), mais l'IA qui lit les preuves était indisponible "
+                             "(quota gratuit atteint). Ce n'est pas un manque d'information : relance la recherche plus tard."}
+        if not lus:
+            return {"code": "rien_trouve", "titre": "Aucune source trouvée",
+                    "texte": "Les recherches (sources officielles, fact-checks, web, Google) n'ont renvoyé aucune page "
+                             "sur cette affirmation. Elle est peut-être trop vague, trop récente, ou mal transcrite."}
+        if not x:
+            return {"code": "non_analyse", "titre": "Pas pu être analysé",
+                    "texte": f"{len(lus)} source(s) trouvée(s), mais l'IA n'a pas rendu de verdict pour ce fait. Relance la recherche."}
+        return {"code": "pas_tranche", "titre": "Sources trouvées, mais pas assez précises",
+                "texte": f"{len(lus)} source(s) lue(s)" + (f" ({', '.join(noms)})" if noms else "") +
+                         " : aucune ne confirme ni ne contredit précisément ce chiffre ou ce fait."}
+
     for i in faits_idx:
         p, x = phrases[i], verdicts.get(i)
         if not x:
-            p.update(note=None, verdict="Invérifiable", explication=["Aucune vérification n'a pu être faite."], sources=[])
+            r_ = raison_inverif(i, None)
+            p.update(note=None, verdict="Invérifiable", explication=[r_["texte"]], raison_inverifiable=r_,
+                     sources=[{"titre": pv.get("titre", ""), "url": pv["url"]} for pv in preuves_par.get(i, [])
+                              if pv.get("url") and pv.get("type") != "raison"][:4])
             continue
         code = str(x.get("source") or "").strip("[] ")
         preuve = str(x.get("preuve") or "").strip()
@@ -1130,6 +1159,8 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                  preuve=preuve if ok else "", preuve_source=(src([code]) or [None])[0] if ok else None,
                  sources=src([code] + strs(x.get("autres_sources"))),
                  type_source=pool.get(code, {}).get("type", ""))
+        if verdict.lower().startswith("invérifiable"):
+            p["raison_inverifiable"] = raison_inverif(i, x)
 
     # ---- opinions, autres camps, candidats 2027
     set_job(jid, step="Positions des autres camps", progress=90)
@@ -1234,9 +1265,20 @@ def verifier_info(texte: str, jid: str) -> dict:
     log(jid, f"fact check : {len(pr)} preuves, mémoire proche={forte} ; erreurs : {sources.ERRORS[-3:]}")
     sources.ERRORS.clear()
     set_job(jid, step="Lecture des preuves et notation", progress=75)
-    v = llm_json(PROMPT_FAITS.format(today=time.strftime("%d/%m/%Y"),
-                                     meta="Vérification d'une affirmation isolée, sans vidéo.",
-                                     transcript="(aucune vidéo)", items=txt), jid, attendre=150)
+    try:
+        v = llm_json(PROMPT_FAITS.format(today=time.strftime("%d/%m/%Y"),
+                                         meta="Vérification d'une affirmation isolée, sans vidéo.",
+                                         transcript="(aucune vidéo)", items=txt), jid, attendre=150)
+    except RuntimeError as e:
+        log(jid, "fact check : IA indisponible : " + str(e)[:150])
+        r_ = {"code": "non_analyse", "titre": "Pas pu être analysé",
+              "texte": f"{len(pr)} source(s) trouvée(s), mais l'IA qui lit les preuves était indisponible "
+                       "(quota gratuit atteint). Ce n'est pas un manque d'information : réessaie plus tard."}
+        return {"factcheck": True, "affirmation": texte, "memoire_retrouves": len(hits), "ajoute": 0,
+                "fait": {"type": "fait", "citation": texte, "titre_court": texte[:70], "personnes": [],
+                         "verdict": "Invérifiable", "note": None, "explication": [r_["texte"]], "raison_inverifiable": r_,
+                         "correction": "", "pourquoi": "", "preuve": "", "sans_preuve": False,
+                         "sources": [{"titre": p_.get("titre", ""), "url": p_["url"]} for p_ in pr if p_.get("url")][:4]}}
     x = (dicts(v.get("faits")) or [{}])[0]
 
     def src(codes):
@@ -1275,6 +1317,12 @@ def verifier_info(texte: str, jid: str) -> dict:
          "correction": str(x.get("correction") or "").strip()[:140], "pourquoi": str(x.get("pourquoi") or "").strip()[:400],
          "preuve": preuve if ok else "", "sans_preuve": (not ok and not inv),
          "sources": src([code] + strs(x.get("autres_sources"))), "type_source": pool.get(code, {}).get("type", "")}
+    if p["note"] is None:
+        lus = [p_ for p_ in pr if p_.get("type") != "raison"]
+        p["raison_inverifiable"] = ({"code": "rien_trouve", "titre": "Aucune source trouvée",
+                                     "texte": "Les recherches n'ont renvoyé aucune page sur cette affirmation."} if not lus else
+                                    {"code": "pas_tranche", "titre": "Sources trouvées, mais pas assez précises",
+                                     "texte": f"{len(lus)} source(s) lue(s) : aucune ne confirme ni ne contredit précisément ce fait."})
     ajoute = 0
     try:  # enrichit la base : servira aux prochains scans, mais reste à part des classements
         ajoute = memoire.enregistrer({"phrases": [p]}, "", origine="factcheck")
@@ -1307,6 +1355,7 @@ def run_refaire_fait(jid: str, sid: str, i: int):
         f = r.get("fait") or {}
         trouve = f.get("note") is not None or f.get("type") == "opinion"
         if trouve:
+            p.pop("raison_inverifiable", None)
             for k in ("verdict", "note", "explication", "correction", "pourquoi", "preuve", "sans_preuve", "sources",
                       "type_source"):
                 if k in f:
@@ -1314,6 +1363,9 @@ def run_refaire_fait(jid: str, sid: str, i: int):
             if f.get("type") == "opinion":
                 p["type"] = "opinion"
             res = compute_score(res)
+            memoire.enregistrer_scan(sid, res, (res.get("meta") or {}).get("lien", ""))
+        else:
+            p["raison_inverifiable"] = f.get("raison_inverifiable") or p.get("raison_inverifiable")
             memoire.enregistrer_scan(sid, res, (res.get("meta") or {}).get("lien", ""))
         set_job(jid, status="done", step="Terminé", progress=100,
                 result={"trouve": trouve, "fait": f, "scan": sid})

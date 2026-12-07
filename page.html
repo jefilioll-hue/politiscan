@@ -239,6 +239,10 @@ const bd=b=>`<span class="bd b-${esc(b||"neutre")}">${esc(BORD[b]||"Neutre")}</s
 function hrow(x){return`<a class="hrow" href="/f/${esc(x.id)}"><span class="pill c-${esc(x.couleur||"gris")}">${x.score==null?"–":esc(String(x.score).replace(".",","))}</span><span><span class="t">${esc(x.titre||"Scan")}</span><br><span class="small mute">${esc(x.date)} · ${esc(x.orateur||"")} </span>${bd(x.bord)}</span></a>`}
 async function api(path){const r=await fetch(path+(path.includes("?")?"&":"?")+"code="+encodeURIComponent(code()));if(r.status===403)throw new Error("code");return r.json()}
 
+function raisonQ(p){const r=p.raison_inverifiable;if(!r||p.note!=null)return"";
+  const c={non_analyse:"var(--orange)",rien_trouve:"var(--gris)",pas_tranche:"var(--jaune)"}[r.code]||"var(--gris)";
+  const ic={non_analyse:"⏳",rien_trouve:"∅",pas_tranche:"⚖"}[r.code]||"?";
+  return`<div class="proof" style="border-color:${c}"><b>${ic} Pourquoi « ? » : ${esc(r.titre||"")}</b><br>${esc(r.texte||"")}</div>`}
 function tcTime(t){return Math.floor(t/60)+":"+String(t%60).padStart(2,"0")}
 function tcCard(p,lien){
   const ok=lien&&/^https:\/\//.test(lien),yt=ok&&/youtube\.com|youtu\.be/.test(lien);
@@ -253,7 +257,7 @@ function fcCard(R){
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><span class="chip c-${c}" style="font-size:15px">${esc(f.verdict||"Invérifiable")}</span><b style="font-size:22px">${f.note==null?"–":f.note+"/10"}</b></div>
     <div style="font-weight:600">« ${esc(R.affirmation)} »</div>
     ${f.correction?`<div><b>En réalité :</b> ${esc(f.correction)}</div>`:""}
-    ${(f.explication||[]).map(e=>`<p style="margin:0">${esc(e)}</p>`).join("")}
+    ${f.raison_inverifiable?raisonQ(f):(f.explication||[]).map(e=>`<p style="margin:0">${esc(e)}</p>`).join("")}
     ${f.pourquoi?`<div class="small"><b>Pourquoi :</b> ${esc(f.pourquoi)}</div>`:""}
     ${sp}${srcList(f.sources)}
     <div class="small mute">${f.type==="opinion"?"Jugement de valeur : non noté, non ajouté à la base.":R.ajoute?"✓ Ajouté à la base : il servira aux prochaines vérifications.":"Non ajouté à la base (pas de source citée)."}${R.memoire_retrouves?` · ${R.memoire_retrouves} fait(s) déjà connu(s) utilisé(s)`:""}</div>
@@ -479,11 +483,12 @@ function render(d,id){
    if(faits.length)html+=`<div class="card verif stack"><div class="small" style="font-weight:700;color:var(--mute)">En résumé</div><h3 style="margin:0">Sur ${faits.length} fait${faits.length>1?"s":""} : ${parts.join(", ")}.</h3><div>${esc(verdictVideo)}</div>${d.resume?`<div class="mute small">${esc(d.resume)}</div>`:""}</div>`;}
 
   html+=sec("✓","var(--accent)","Fact check",`${faits.length} faits`,faits.map(p=>`
-    <details class="item"><summary><span class="n c-${noteCol(p.note)}">${p.note??"?"}</span><div><div class="t">${esc(p.titre_court)}</div><div class="v" style="color:${COL[noteCol(p.note)]}">${esc(p.verdict)}</div></div></summary>
+    <details class="item"><summary><span class="n c-${noteCol(p.note)}">${p.note??"?"}</span><div><div class="t">${esc(p.titre_court)}</div><div class="v" style="color:${COL[noteCol(p.note)]}">${esc(p.verdict)}${p.note==null&&p.raison_inverifiable?` · <span style="font-weight:500">${esc(p.raison_inverifiable.titre)}</span>`:""}</div></div></summary>
     <div class="more"><div class="cite">« ${esc(p.citation)} »</div>
     ${p.t!=null?tcCard(p,m.lien):""}
     ${badges(p)}
-    <ul>${(p.explication||[]).map(x=>`<li>${esc(x)}</li>`).join("")}</ul>
+    ${raisonQ(p)}
+    ${p.raison_inverifiable&&p.note==null?"":`<ul>${(p.explication||[]).map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`}
     ${p.pourquoi?`<div class="proof" style="border-color:var(--accent)"><b>Pourquoi ce choix ?</b> ${esc(p.pourquoi)}</div>`:""}
     ${p.preuve?`<div class="proof">La source dit : « ${esc(p.preuve)} »${p.preuve_source&&safeUrl(p.preuve_source.url)?` <a href="${esc(p.preuve_source.url)}">${esc(sitename(p.preuve_source.url))}</a>`:""}</div>`:""}
     ${srcList(p.sources)}
@@ -547,7 +552,7 @@ function render(d,id){
         if(st)st.textContent=jr.step||"";
         if(jr.status==="done"){
           if(jr.result&&jr.result.trouve){const f=await fetch("/api/job/"+id).then(x=>x.json());render(f.result,id);return}
-          b.textContent="Toujours rien de sûr : réessaie plus tard";b.disabled=false;if(st)st.textContent="Aucune source assez précise trouvée pour trancher.";return}
+          const rq=(jr.result&&jr.result.fait&&jr.result.fait.raison_inverifiable)||{};b.textContent="🔎 Relancer la recherche";b.disabled=false;if(st)st.textContent=(rq.titre?rq.titre+" : ":"")+(rq.texte||"Aucune source assez précise trouvée pour trancher.");return}
         if(jr.status==="error")throw new Error(jr.error||"Erreur")}
     }catch(e){b.disabled=false;b.textContent="🔎 Relancer la recherche";if(st)st.textContent=e.message}});
   document.querySelectorAll(".fixbtn").forEach(b=>b.onclick=()=>{const f=document.querySelector(`.fixform[data-i="${b.dataset.i}"]`);f.hidden=!f.hidden});
