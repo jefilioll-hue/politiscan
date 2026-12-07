@@ -334,15 +334,11 @@ function reponse(d,faits){
   const faux=notes.filter(p=>p.note<=4),nuance=notes.filter(p=>p.note>4&&p.note<=6),vrais=notes.filter(p=>p.note>=7);
   const inv=faits.length-notes.length;
   if(!faux.length&&!nuance.length)return"";
-  let t=`J'ai vérifié ta vidéo : sur ${faits.length} affirmations, ${faux.length?faux.length+" "+(faux.length>1?"sont fausses":"est fausse"):"aucune n'est fausse"}`
-    +(nuance.length?`, ${nuance.length} ${nuance.length>1?"sont trompeuses":"est trompeuse"}`:"")
-    +(vrais.length?`, ${vrais.length} ${vrais.length>1?"sont vraies":"est vraie"}`:"")
-    +(inv?` et ${inv} ${inv>1?"sont invérifiables":"est invérifiable"}`:"")+".";
-  const pts=[...faux,...nuance].sort((a,b)=>a.note-b.note).slice(0,3).map(p=>{
+  const pts=[...faux,...nuance].sort((a,b)=>a.note-b.note).map(p=>{
     const c=p.correction||court((p.explication||[])[0]||"",110);
-    return`❌ « ${court(p.titre_court||p.citation,60)} » → ${c}`});
-  t+="\n\n"+pts.join("\n");
-  t+=`\n\nNote : ${d.score&&d.score.valeur!=null?String(d.score.valeur).replace(".",","):"–"}/10. Détails et sources : ${location.origin+location.pathname}`;
+    const u=premiereSource(p);
+    return`${p.note<=4?"❌":"⚠️"} « ${court(p.titre_court||p.citation,70)} » → ${c} (${p.note}/10)${u?"\nSource : "+u:""}`});
+  let t=pts.join("\n\n");
   return t;
 }
 function partagerImage(d,faits,btn){
@@ -452,10 +448,9 @@ function render(d,id){
     ${d.memoire?`<div class="item">Mémoire : ${d.memoire.retrouves||0} fait(s) retrouvé(s) déjà vérifiés, ${d.memoire.ajoutes||0} ajouté(s) à la mémoire. <a href="/memoire?code=${encodeURIComponent(store.get("code")||new URLSearchParams(location.search).get("code")||"")}">Voir la mémoire</a></div>`:""}
     ${(d.sources_web||[]).length?`<div class="item"><b>${d.sources_web.length} sources web consultées</b>${srcList(d.sources_web)}</div>`:""}`);
   const rep=reponse(d,faits);
-  if(rep)html+=`<div class="card stack"><h3>Répondre à l'auteur</h3>
-    <p class="small mute" style="margin:0">Un commentaire factuel et courtois, prêt à coller sous la vidéo. Tu peux le modifier avant de copier.</p>
+  if(rep)html+=`<div class="card stack">
     <textarea id="reptxt" rows="9" style="width:100%;font:15px/1.5 var(--body);padding:12px;border-radius:14px;border:1px solid var(--line);background:var(--bg);color:var(--ink)">${esc(rep)}</textarea>
-    <button id="repcopy">Copier la réponse</button></div>`;
+    <button id="repcopy">Copier le texte</button></div>`;
   html+=`<button class="ghost" id="img" style="width:100%">Partager en image</button>`;
   html+=`<div class="tools"><button class="ghost" id="copy">Copier le résumé</button><a class="btn" href="/" style="text-align:center;text-decoration:none">Nouveau scan</a></div>`;
   if(safeUrl(m.lien))html+=`<p class="small mute" style="text-align:center">Une vidéo déjà analysée rouvre cette fiche sans refaire de calcul. <a href="/scan?refaire=1&code=${encodeURIComponent(code()||new URLSearchParams(location.search).get("code")||"")}&url=${encodeURIComponent(m.lien)}">Refaire l'analyse</a></p>`;
@@ -470,7 +465,7 @@ function render(d,id){
     const j=await r.json().catch(()=>({}));
     if(r.ok){render(j.result,id)}else{btn.disabled=false;btn.textContent=j.detail||"Erreur, réessaie"}});
   if($("#repcopy"))$("#repcopy").onclick=async()=>{
-    try{await navigator.clipboard.writeText($("#reptxt").value);$("#repcopy").textContent="Réponse copiée"}catch(e){$("#reptxt").select();$("#repcopy").textContent="Sélectionnée : copie-la"}
+    try{await navigator.clipboard.writeText($("#reptxt").value);$("#repcopy").textContent="Texte copié"}catch(e){$("#reptxt").select();$("#repcopy").textContent="Sélectionnée : copie-la"}
   };
   $("#copy").onclick=async()=>{
     const txt=`PolitiScan : ${S.valeur??"–"}/10 (${S.label})\n« ${d.titre} »\n`+faits.map(p=>`• ${p.titre_court} : ${p.verdict} (${p.note??"?"}/10)`).join("\n")+"\n"+location.href;
