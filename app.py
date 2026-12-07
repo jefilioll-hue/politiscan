@@ -653,7 +653,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         for pv in preuves_par.get(i, []):
             code = prefixe.get(pv.get("type"), "W") + str(len(pool) + 1)
             pool[code] = pv
-            txt += f"\n   {code} ({sources.domaine(pv.get('url', '')) or 'mémoire'}) : {pv['titre'][:120]} — {pv['texte'][:900]}"
+            txt += f"\n   {code} ({sources.domaine(pv.get('url', '')) or 'mémoire'}) : {pv['titre'][:120]} — {pv['texte'][:1600 if pv.get('type') == 'vote' else 900]}"
         if not preuves_par.get(i):
             txt += "\n   (aucune preuve trouvée)"
         lignes[i] = txt

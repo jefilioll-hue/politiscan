@@ -329,11 +329,12 @@ def votes_paragraphes(reference: str, date: str, citation: str, cibles: dict, pa
         out.append({"titre": f"Parlement européen, vote officiel du {date} : {v['libelle']}",
                     "url": f"https://howtheyvote.eu/votes/{v['id']}" if v.get("id") else rap.get("url", ""),
                     "type": "vote",
-                    "texte": f"Vote nominatif officiel du {date}, {v['libelle']} ({v.get('issue', '')}). "
-                             + (f"Texte du paragraphe voté : « {texte_para[:600]} ». " if texte_para
-                                else "Texte du paragraphe indisponible. ")
+                    # l'essentiel (résultat, votes des personnes) d'abord, le texte du paragraphe ensuite
+                    "texte": f"Vote séparé officiel du {date}, {v['libelle']} ({v.get('issue', '')}). "
                              + f"Résultat : {pour} pour, {contre} contre, {abst} abstentions. Écart : {abs(pour - contre)} voix. "
-                             + "; ".join(positions) + "." + partis_txt})
+                             + "; ".join(positions) + "." + partis_txt + " "
+                             + (f"Texte du paragraphe voté : « {texte_para[:700]} »." if texte_para
+                                else "Texte du paragraphe indisponible.")})
     return out
 
 
