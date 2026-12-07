@@ -456,10 +456,41 @@ def llm_json(prompt: str, jid: str) -> dict:
     raise RuntimeError("Tous les modèles IA ont échoué. " + " | ".join(e[:90] for e in errors))
 
 
+def _ocr_images(images: list) -> list:
+    from concurrent.futures import ThreadPoolExecutor
+
+    def lire(f):
+        try:
+            r = subprocess.run(["tesseract", str(f), "-", "-l", "fra", "--psm", "6"],
+                               capture_output=True, text=True, timeout=60)
+            return r.stdout
+        except Exception:
+            return ""
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        return list(ex.map(lire, images))
+
+
+def _assembler(textes: list) -> str:
+    """Garde les lignes qui ressemblent à des sous-titres (lettres, mots), sans doublons d'une image à l'autre."""
+    import difflib
+    gardees: list = []
+    for t in textes:
+        for ligne in (t or "").splitlines():
+            ligne = re.sub(r"\s+", " ", ligne).strip(" \t-_|.•*")
+            lettres = sum(c.isalpha() for c in ligne)
+            mots = [m for m in ligne.split() if sum(c.isalpha() for c in m) >= 2]
+            if len(ligne) < 6 or lettres < 0.65 * len(ligne) or len(mots) < 2:
+                continue
+            bas = ligne.lower()
+            if any(difflib.SequenceMatcher(None, bas, g.lower()).ratio() > 0.8 or bas in g.lower()
+                   for g in gardees[-6:]):
+                continue
+            gardees.append(ligne)
+    return " ".join(gardees)
+
+
 def lire_sous_titres(video: Path, jid: str) -> str:
-    """Vidéo sans piste audio : on lit les sous-titres incrustés dans l'image (images -> Gemini, quota gratuit)."""
-    if not GEMINI_KEY:
-        return ""
+    """Vidéo sans piste audio : on lit les sous-titres incrustés dans l'image (OCR local, gratuit, sans quota)."""
     set_job(jid, step="Pas de son : lecture des sous-titres de la vidéo", progress=15)
     try:
         d = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(video)],
@@ -467,30 +498,23 @@ def lire_sous_titres(video: Path, jid: str) -> str:
         duree = min(float(d or 30), float(MAX_SECONDS))
     except Exception:
         duree = 30.0
-    pas = max(1.2, duree / 45)  # au plus ~45 images
-    dossier = video.parent / "sous_titres"
-    dossier.mkdir(exist_ok=True)
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-t", str(MAX_SECONDS), "-vf",
-                    f"fps=1/{pas:.2f},scale=480:-2", "-q:v", "5", str(dossier / "f%03d.jpg")], check=True, timeout=300)
-    images = sorted(dossier.glob("f*.jpg"))[:48]
-    if not images:
-        return ""
-    from google import genai
-    from google.genai import types
-    client = genai.Client(api_key=GEMINI_KEY, http_options={"timeout": 60000})
-    parts = [types.Part.from_bytes(data=f.read_bytes(), mime_type="image/jpeg") for f in images]
-    consigne = (f"Ces images sont des captures successives (une toutes les {pas:.1f} secondes) d'une vidéo en français "
-                "dont les sous-titres sont incrustés. Recopie fidèlement ces sous-titres, dans l'ordre, en texte brut. "
-                "Les sous-titres défilent : ne répète pas ce qui est déjà écrit sur l'image précédente. "
-                "N'ajoute rien, n'invente rien. S'il n'y a aucun sous-titre lisible, réponds uniquement : AUCUN.")
-    for model in modeles_gemini():
-        try:
-            r = client.models.generate_content(model=model, contents=[consigne] + parts)
-            t = (r.text or "").strip()
-            return "" if t.upper().startswith("AUCUN") else t
-        except Exception as e:
-            log(jid, f"sous-titres {model} : {str(e)[:150]}")
-    return ""
+    pas = max(0.6, duree / 90)  # une image toutes les ~0,6 s, 90 images au plus
+    meilleur = ""
+    # 1re passe : texte blanc (cas le plus courant) ; 2e passe : image en niveaux de gris simple
+    for nom, filtre in (("blanc", "lut=y='if(gt(val,205),0,255)'"), ("gris", "null")):
+        dossier = video.parent / f"ocr_{nom}"
+        dossier.mkdir(exist_ok=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-t", str(MAX_SECONDS), "-vf",
+                        f"fps=1/{pas:.2f},scale=1080:-2,format=gray,{filtre}", str(dossier / "f%03d.png")],
+                       check=True, timeout=300)
+        images = sorted(dossier.glob("f*.png"))[:90]
+        texte = _assembler(_ocr_images(images))
+        log(jid, f"OCR {nom} : {len(images)} images, {len(texte)} caractères")
+        if len(texte) > len(meilleur):
+            meilleur = texte
+        if len(meilleur) >= 150:
+            break
+    return meilleur
 
 
 def transcribe(video: Path, jid: str) -> str:
