@@ -19,10 +19,15 @@ ERRORS: list = []
 
 OFFICIELS = ["assemblee-nationale.fr", "senat.fr", "insee.fr", "vie-publique.fr", "legifrance.gouv.fr",
              "interieur.gouv.fr", "europarl.europa.eu", "ec.europa.eu", "data.gouv.fr", "gouvernement.fr",
-             "conseil-constitutionnel.fr", "cour-des-comptes.fr", "info.gouv.fr"]
+             "conseil-constitutionnel.fr", "cour-des-comptes.fr", "info.gouv.fr", "ccomptes.fr", "service-public.fr",
+             "justice.gouv.fr", "conseil-etat.fr", "hatvp.fr", "arcom.fr", "ined.fr", "banque-france.fr",
+             "defenseurdesdroits.fr", "cnil.fr", "elysee.fr", "europa.eu", "oecd.org", "who.int", "un.org",
+             "ofii.fr", "ofpra.gouv.fr", "prefecturedepolice.interieur.gouv.fr", "statistiques.justice.gouv.fr"]
 FIABLES = ["lemonde.fr", "afp.com", "franceinfo.fr", "francetvinfo.fr", "liberation.fr", "lefigaro.fr",
            "publicsenat.fr", "lcp.fr", "la-croix.com", "ouest-france.fr", "lesechos.fr", "20minutes.fr",
-           "wikipedia.org", "euractiv.fr", "howtheyvote.eu", "factuel.afp.com", "tf1info.fr", "bfmtv.com"]
+           "wikipedia.org", "euractiv.fr", "howtheyvote.eu", "factuel.afp.com", "tf1info.fr", "bfmtv.com", "leparisien.fr", "radiofrance.fr", "francebleu.fr", "france24.com", "rfi.fr",
+           "courrierinternational.com", "alternatives-economiques.fr", "les-surligneurs.com", "ipsos.com",
+           "ifop.com", "elabe.fr", "observatoire-des-inegalites.com", "mediapart.fr", "lopinion.fr", "contexte.com"]
 
 STOP = set("le la les un une des du de d l et ou en au aux a à pour par sur dans que qui est sont ce cette ces "
            "son sa ses leur leurs plus moins pas ne avec sans il elle ils elles on nous vous été être fait "
@@ -44,7 +49,7 @@ def domaine(url: str) -> str:
 
 def fiabilite(url: str) -> int:
     d = domaine(url)
-    if any(d.endswith(o) for o in OFFICIELS):
+    if any(d.endswith(o) for o in OFFICIELS) or d.endswith(".gouv.fr"):
         return 3
     if any(d.endswith(f) for f in FIABLES):
         return 2
@@ -443,7 +448,9 @@ def rapport_principal(sujets: list, date: str, personnes: list) -> dict | None:
 def recherche(query: str, n: int = 6, officiel: bool = False) -> list:
     """Recherche Bing (flux RSS gratuit, liens directs vers les articles)."""
     import xml.etree.ElementTree as ET
-    q = query + (" (" + " OR ".join("site:" + s for s in OFFICIELS[:6]) + ")" if officiel else "")
+    lot = 0 if officiel is True else (int(officiel) - 1 if officiel else 0)  # officiel=2, 3… : autres lots de sites
+    sites = OFFICIELS[lot * 6:(lot + 1) * 6] or OFFICIELS[:6]
+    q = query + (" (" + " OR ".join("site:" + s for s in sites) + ")" if officiel else "")
     out = []
     try:
         r = httpx.get("https://www.bing.com/search", timeout=12, follow_redirects=True,
@@ -696,6 +703,8 @@ def chasse(citation: str, personnes: list, max_pages: int = 5) -> list:
     for q in _requetes(citation, personnes):
         cands += recherche(q, n=6)
         cands += recherche(q, n=5, officiel=True)
+        cands += recherche(q, n=4, officiel=2)
+        cands += recherche(q, n=4, officiel=3)
     if len(cands) < 6:
         for q in _requetes(citation, personnes)[:2]:
             cands += recherche_ddg(q, n=6)
