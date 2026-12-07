@@ -267,3 +267,27 @@ def corriger(personnes: list, affirmation: str, titre: str, verdict: str, note: 
 
 def maj_scan(sid: str, result: dict):
     enregistrer_scan(sid, result, (result.get("meta") or {}).get("lien", ""))
+
+
+# ---------------------------------------------------------------- compteur d'usage (quotas gratuits)
+def compter(cle_: str, n: int = 1) -> int:
+    """Incrémente et renvoie le compteur (ex. « google-2026-12 »)."""
+    with _LOCK:
+        cur = conn().cursor()
+        cur.execute("CREATE TABLE IF NOT EXISTS usage (cle TEXT PRIMARY KEY, n INTEGER)")
+        if not DB_URL:
+            _conn.commit()
+    row = _exec("SELECT n FROM usage WHERE cle = ?", (cle_,), fetch=True)
+    if row:
+        _exec("UPDATE usage SET n = n + ? WHERE cle = ?", (n, cle_))
+        return row[0][0] + n
+    _exec("INSERT INTO usage (cle, n) VALUES (?, ?)", (cle_, n))
+    return n
+
+
+def lire_compteur(cle_: str) -> int:
+    try:
+        row = _exec("SELECT n FROM usage WHERE cle = ?", (cle_,), fetch=True)
+        return row[0][0] if row else 0
+    except Exception:
+        return 0

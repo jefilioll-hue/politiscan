@@ -531,3 +531,64 @@ def preuve_trouvee(citation: str, textes: list) -> bool:
     if len(c) < 3:
         return False
     return any(len(c & mots(t)) / len(c) >= 0.7 for t in textes if t)
+
+
+# ---------------------------------------------------------------- 5. recherche Google via Gemini (quota gratuit mensuel)
+GOOGLE_KEY = (os.environ.get("GOOGLE_SEARCH_KEY") or "").strip()  # clé d'un projet avec facturation, séparé
+GOOGLE_MODEL = os.environ.get("GEMINI_SEARCH_MODEL", "gemini-flash-latest").strip()
+GOOGLE_MAX_MOIS = int(os.environ.get("GOOGLE_SEARCH_MAX_MOIS", "4500"))
+_GOOGLE_OFF = {"jusqu_a": 0.0}
+
+PROMPT_GOOGLE = """Date du jour : {today}. Fais une recherche Google pour vérifier cette affirmation tirée d'une vidéo
+politique française : « {citation} » (personnes concernées : {personnes}).
+Réponds en français, en 3 à 6 phrases strictement factuelles : ce que disent les sources fiables (institutions,
+votes officiels, statistiques publiques, grands médias, fact-checkeurs), avec les chiffres, dates, résultats de vote
+et positions exactes. Nomme la source de chaque fait. Ne donne PAS de verdict. Si les sources ne permettent pas de
+trancher, dis-le clairement."""
+
+
+def recherche_google(citation: str, personnes: list, compteur=None) -> list:
+    """Une requête Gemini avec l'outil Google Search ; renvoie la synthèse sourcée comme preuve."""
+    import time as _t
+    if not GOOGLE_KEY or _t.time() < _GOOGLE_OFF["jusqu_a"]:
+        return []
+    mois = _t.strftime("google-%Y-%m")
+    if compteur and compteur(mois, 0) >= GOOGLE_MAX_MOIS:
+        ERRORS.append("google : quota mensuel atteint")
+        return []
+    try:
+        from google import genai
+        from google.genai import types
+        client = genai.Client(api_key=GOOGLE_KEY)
+        r = client.models.generate_content(
+            model=GOOGLE_MODEL,
+            contents=PROMPT_GOOGLE.format(today=_t.strftime("%d/%m/%Y"), citation=citation[:400],
+                                          personnes=", ".join(personnes) or "non précisées"),
+            config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())]))
+        if compteur:
+            compteur(mois, 1)
+        texte = (r.text or "").strip()
+        liens = []
+        gm = r.candidates[0].grounding_metadata if r.candidates else None
+        for ch in (getattr(gm, "grounding_chunks", None) or [])[:5]:
+            if ch.web and ch.web.uri:
+                liens.append({"titre": ch.web.title or "", "url": ch.web.uri})
+        if not texte or not liens:
+            return []
+
+        def vrai_lien(l):  # les liens Google sont des redirections : on récupère l'adresse réelle
+            try:
+                rr = httpx.get(l["url"], timeout=10, follow_redirects=True, headers={"User-Agent": UA})
+                return {"titre": l["titre"], "url": str(rr.url)}
+            except Exception:
+                return l
+        with ThreadPoolExecutor(max_workers=5) as ex:
+            liens = list(ex.map(vrai_lien, liens))
+        return [{"titre": f"Recherche Google : {', '.join(l['titre'] for l in liens[:3])}",
+                 "url": liens[0]["url"], "type": "google", "texte": texte[:1500], "liens": liens}]
+    except Exception as e:
+        m = str(e)
+        if any(x in m for x in ("429", "RESOURCE_EXHAUSTED", "403", "PERMISSION", "billing", "FAILED_PRECONDITION")):
+            _GOOGLE_OFF["jusqu_a"] = _t.time() + 3600  # désactivé 1 h (quota ou facturation non activée)
+        ERRORS.append("google : " + m[:160])
+        return []

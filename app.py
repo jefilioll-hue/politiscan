@@ -461,7 +461,7 @@ Contexte (début de la transcription) : « {transcript} »
 Affirmations factuelles à juger, chacune avec ses PREUVES numérotées :
 - [M..] = mémoire de l'application (faits déjà vérifiés) ; [C..] = CORRECTION HUMAINE, prioritaire sur tout le reste
 - [F..] = fact-check publié par un média ; [V..] = vote officiel nominatif (qui a voté quoi) ;
-  [O..] = source officielle ; [W..] = article ou page web
+  [O..] = source officielle ; [G..] = synthèse d'une recherche Google avec ses sources ; [W..] = article ou page web
 - Un vote [V..] ne prouve une affirmation que s'il porte bien sur le même texte (sujet et date proches) ;
   sinon ignore-le.
 {items}
@@ -574,6 +574,9 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         if not forte:
             vote = p.get("vote") if isinstance(p.get("vote"), dict) else {}
             pr += sources.preuves(p.get("citation", ""), p.get("requete", ""), noms, vote=vote)
+            # pas de vote, fact-check ni source officielle : recherche Google (quota gratuit mensuel)
+            if not any(x["type"] in ("vote", "factcheck", "officiel") for x in pr):
+                pr = sources.recherche_google(p.get("citation", ""), noms, compteur=memoire.compter) + pr
         with LOCK:
             fini[0] += 1
             JOBS.get(jid, {})["progress"] = 40 + int(35 * fini[0] / max(1, len(faits_idx)))
@@ -598,7 +601,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     log(jid, f"preuves : {dict(types)} ; erreurs : {sources.ERRORS[-4:]}")
     sources.ERRORS.clear()
 
-    prefixe = {"memoire": "M", "correction": "C", "factcheck": "F", "vote": "V", "officiel": "O", "web": "W"}
+    prefixe = {"memoire": "M", "correction": "C", "factcheck": "F", "vote": "V", "officiel": "O", "google": "G", "web": "W"}
     lignes = {}
     for i in faits_idx:
         txt = f"[{i}] « {phrases[i].get('citation', '')} »"
@@ -639,7 +642,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             c = str(c).strip("[] ")
             if c not in pool:
                 continue
-            for s0 in pool[c].get("memoire") or [{"titre": pool[c]["titre"], "url": pool[c].get("url", "")}]:
+            for s0 in pool[c].get("memoire") or pool[c].get("liens") or [{"titre": pool[c]["titre"], "url": pool[c].get("url", "")}]:
                 if s0.get("url") and s0 not in out:
                     out.append({"titre": s0.get("titre", ""), "url": s0["url"]})
         return out
@@ -704,7 +707,8 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                 candidats_2027=dicts(v.get("candidats_2027")), a_verifier=a_verifier,
                 sources_web=[{"titre": r["titre"], "url": r["url"]} for r in pool.values() if r.get("url")],
                 memoire={"retrouves": n_mem},
-                preuves={"officielles": sum(1 for r in pool.values() if r.get("type") in ("officiel", "vote")),
+                preuves={"google": sum(1 for r in pool.values() if r.get("type") == "google"),
+                         "officielles": sum(1 for r in pool.values() if r.get("type") in ("officiel", "vote")),
                          "factchecks": sum(1 for r in pool.values() if r.get("type") == "factcheck"),
                          "pages": sum(1 for r in pool.values() if r.get("type") == "web")})
     with LOCK:
