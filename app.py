@@ -815,6 +815,7 @@ def fiche(jid: str):
 
 @app.get("/historique", response_class=HTMLResponse)
 @app.get("/camps", response_class=HTMLResponse)
+@app.get("/qui", response_class=HTMLResponse)
 def onglets():
     return PAGE
 
@@ -997,6 +998,27 @@ def api_base(code: str = "", sync: int = 0, q: str = "", personnes: str = ""):
     if q:
         r["test"] = base.scrutins(q, [x.strip() for x in personnes.split(",") if x.strip()])
     return r
+
+
+@app.get("/api/qui")
+def api_qui(code: str = "", theme: str = ""):
+    """Onglet « Qui a dit quoi » : votes de l'Assemblée, faits vérifiés et discours officiels sur un thème."""
+    check_code(code)
+    theme = theme.strip()[:120]
+    if len(theme) < 3:
+        raise HTTPException(400, "Tape un thème, par exemple « retraites ».")
+    from concurrent.futures import ThreadPoolExecutor as _TPE
+    with _TPE(max_workers=3) as ex:
+        v = ex.submit(base.theme, theme)
+        f = ex.submit(base.faits_theme, theme)
+        d = ex.submit(base.discours_theme, theme)
+        def sur(fu):
+            try:
+                return fu.result(timeout=40)
+            except Exception as e:
+                log("qui", "qui : " + str(e)[:200])
+                return []
+        return {"theme": theme, "votes": sur(v), "faits": sur(f), "discours": sur(d)}
 
 
 @app.get("/healthz")

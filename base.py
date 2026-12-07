@@ -247,22 +247,74 @@ def scrutins(texte: str, personnes: list, date: str = "", n: int = 2) -> list:
         return []
     if not ix["lignes"]:
         return []
+    notes = _classer(ix, texte, date)
+    if not notes or notes[0][0] < 6:
+        return []
+    return _formater(ix, notes, personnes, n)
+
+
+def _classer(ix, texte, date="", final_seul=False, mini=2):
     cible = _racines(texte)
     idf = ix["idf"]
     notes = []
     for r, rc in ix["lignes"]:
         commun = cible & rc
-        if len(commun) < 2:
+        if len(commun) < mini:
             continue
         score = sum(idf.get(w, 0) for w in commun)
         if str(r[4]).lower().startswith("l'ensemble"):
             score *= 1.4  # le vote final d'un texte compte plus qu'un amendement
         if date and r[3][:7] == date[:7]:
             score *= 1.5
+        if final_seul and not str(r[4]).lower().startswith(("l'ensemble", "la motion", "la proposition", "le projet")):
+            continue
         notes.append((score, r))
     notes.sort(key=lambda x: -x[0])
-    if not notes or notes[0][0] < 6:
+    return notes
+
+
+def _groupes(ix, uid):
+    detail = memoire._exec("SELECT groupes, nominatif FROM scrutins_an WHERE uid = ?", (uid,), fetch=True)
+    if not detail:
+        return [], {}
+    gs = [{"nom": ix["groupes"].get(ref) or ref, "position": pos or "", "pour": p_, "contre": c_, "abst": a_}
+          for ref, pos, p_, c_, a_ in json.loads(detail[0][0] or "[]")]
+    positions = {}
+    for bloc in (detail[0][1] or "").split(";"):
+        if ":" in bloc:
+            lettre, ids = bloc.split(":", 1)
+            for i in ids.split(","):
+                positions[i] = POS.get(lettre, lettre)
+    return gs, positions
+
+
+def theme(texte: str, n: int = 6) -> list:
+    """Les votes finaux de l'Assemblée sur un thème, avec la position de chaque groupe (onglet « Qui a dit quoi »)."""
+    ix = _index()
+    notes = _classer(ix, texte, final_seul=True, mini=1 if len(_racines(texte)) < 3 else 2)
+    if not notes:
         return []
+    haut = notes[0][0]
+    out = []
+    for score, r in notes[:n]:
+        if score < 0.45 * haut:
+            break
+        uid, leg, numero, date_s, titre, sort, pour, contre, abst = r
+        gs, _ = _groupes(ix, uid)
+        gs = [g for g in gs if g["pour"] + g["contre"] + g["abst"] > 0]
+        out.append({"numero": numero, "date": _date_fr(date_s), "titre": titre, "sort": sort, "pour": pour,
+                    "contre": contre, "abst": abst, "groupes": gs,
+                    "url": f"https://www.assemblee-nationale.fr/dyn/{leg}/scrutins/{numero}"})
+    return out
+
+
+def discours_theme(texte: str, n: int = 6) -> list:
+    res = sources.recherche(f"site:vie-publique.fr discours {texte}", n=10)
+    return [{"titre": c["titre"], "url": c["url"], "extrait": c["extrait"][:300]}
+            for c in res if "/discours/" in c["url"]][:n]
+
+
+def _formater(ix, notes, personnes, n):
     acteurs = ix["acteurs"]
     cles_personnes = {memoire.cle(p): p for p in personnes if p}
     ids_personnes = {uid[2:]: nom for uid, nom in acteurs.items() if memoire.cle(nom) in cles_personnes}
@@ -270,20 +322,11 @@ def scrutins(texte: str, personnes: list, date: str = "", n: int = 2) -> list:
     haut = notes[0][0]
     for score, r in [x for x in notes[:n] if x[0] >= 0.7 * haut]:  # on écarte les résultats nettement moins proches
         uid, leg, numero, date_s, titre, sort, pour, contre, abst = r
-        detail = memoire._exec("SELECT groupes, nominatif FROM scrutins_an WHERE uid = ?", (uid,), fetch=True)
-        groupes_txt, perso = [], []
-        if detail:
-            for ref, pos, p_, c_, a_ in json.loads(detail[0][0] or "[]"):
-                nom_g = ix["groupes"].get(ref) or ref
-                groupes_txt.append(f"{nom_g} : {pos or '?'} ({p_} pour, {c_} contre, {a_} abst.)")
-            positions = {}
-            for bloc in (detail[0][1] or "").split(";"):
-                if ":" in bloc:
-                    lettre, ids = bloc.split(":", 1)
-                    for i in ids.split(","):
-                        positions[i] = POS.get(lettre, lettre)
-            for i, nom in ids_personnes.items():
-                perso.append(f"{nom} : {positions.get(i, 'absent(e) ou n’a pas pris part au vote')}")
+        gs, positions = _groupes(ix, uid)
+        groupes_txt = [f"{g['nom']} : {g['position'] or '?'} ({g['pour']} pour, {g['contre']} contre, {g['abst']} abst.)"
+                       for g in gs]
+        perso = [f"{nom} : {positions.get(i, 'absent(e) ou n’a pas pris part au vote')}"
+                 for i, nom in ids_personnes.items()] if gs else []
         texte_preuve = (f"Scrutin public n°{numero} de l'Assemblée nationale ({leg}e législature) du {_date_fr(date_s)} "
                         f"sur {titre}. Résultat : {sort} — {pour} pour, {contre} contre, {abst} abstentions. "
                         f"Vote par groupe : {' ; '.join(groupes_txt)}.")
@@ -342,3 +385,17 @@ def etat() -> dict:
             "en_cours": ETAT["en_cours"], "message": ETAT["message"],
             "derniere_maj": time.strftime("%d/%m/%Y %H:%M", time.localtime(ETAT["derniere"])) if ETAT["derniere"] else None,
             "erreurs": ETAT["erreurs"][-10:]}
+
+
+def faits_theme(texte: str, limite: int = 12) -> list:
+    """Faits déjà vérifiés (mémoire) sur ce thème, toutes personnes confondues."""
+    cible = _racines(texte)
+    rows = memoire._exec(f"SELECT {memoire.COLS} FROM faits ORDER BY cree DESC LIMIT 2000", fetch=True) or []
+    besoin = 1 if len(cible) < 3 else 2
+    notes = []
+    for r in rows:
+        commun = len(cible & _racines(r[2] + " " + (r[3] or "")))
+        if commun >= besoin:
+            notes.append((commun, r))
+    notes.sort(key=lambda x: -x[0])
+    return [memoire._row(r) for _, r in notes[:limite]]
