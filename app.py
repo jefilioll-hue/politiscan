@@ -457,7 +457,8 @@ def web_search(query: str, n: int = 4) -> list:
     return out[:n]
 
 
-PROMPT_EXTRACT = """Tu analyses une vidéo politique française publiée sur les réseaux sociaux.
+PROMPT_EXTRACT = """Date du jour : {today}. Tu analyses une vidéo politique française publiée sur les réseaux sociaux.
+Quand la vidéo donne une date sans l'année (« le 16 septembre »), prends la plus récente date passée.
 Infos de publication : {meta}
 
 Transcription :
@@ -571,7 +572,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
 
     set_job(jid, step="Repérage des affirmations", progress=30)
     partiel(jid, transcription=transcript[:600])
-    base = llm_json(PROMPT_EXTRACT.format(meta=meta_txt, transcript=transcript[:12000]), jid)
+    base = llm_json(PROMPT_EXTRACT.format(today=time.strftime("%d/%m/%Y"), meta=meta_txt, transcript=transcript[:12000]), jid)
     base["transcription"] = transcript
     if not isinstance(base.get("orientation"), dict):
         base["orientation"] = {"bord": str(base.get("orientation") or "neutre"), "raison": ""}
@@ -624,6 +625,9 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             # pas de vote, fact-check ni source officielle : recherche Google (quota gratuit mensuel)
             if not any(x["type"] in ("vote", "factcheck", "officiel") for x in pr):
                 pr = sources.recherche_google(p.get("citation", ""), noms, compteur=memoire.compter) + pr
+        tv = [x["titre"][:70] for x in pr if x["type"] == "vote"][:4]
+        if vote or tv:
+            log(jid, f"fait {i} vote={vote} -> {tv}")
         with LOCK:
             fini[0] += 1
             JOBS.get(jid, {})["progress"] = 40 + int(35 * fini[0] / max(1, len(faits_idx)))

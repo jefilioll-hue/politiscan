@@ -362,12 +362,20 @@ def votes_europeens(sujet_en: str, personnes: list, date: str = "", n: int = 5, 
         return []
     cible = mots(sujet_en)
     cands = []
-    if date:
-        liste = _liste_votes(_decaler(date, -3))
-        debut, fin = _decaler(date, -2), _decaler(date, 2)
+    dates = []
+    if date and re.match(r"\d{4}-\d{2}-\d{2}", date):
+        # la vidéo dit souvent « le 16 septembre » sans l'année : on essaie aussi les années récentes
+        import time as _t
+        auj = _t.strftime("%Y-%m-%d")
+        an = int(auj[:4])
+        dates = [date[:10]] + [f"{a}{date[4:10]}" for a in (an, an - 1) if f"{a}{date[4:10]}" != date[:10]]
+        dates = [d for d in dates if d <= auj]
+    for d in dates:
+        liste = _liste_votes(_decaler(d, -3))
+        debut, fin = _decaler(d, -2), _decaler(d, 2)
         for v in liste:
             if debut <= v["date"] <= fin:
-                score = len(cible & mots(v["titre"] + " " + v["detail"])) + (2 if v["date"] == date[:10] else 0)
+                score = len(cible & mots(v["titre"] + " " + v["detail"])) + (2 if v["date"] == d else 0)
                 cands.append((score, v["id"]))
     if sujet_en:
         try:
