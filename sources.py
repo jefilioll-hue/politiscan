@@ -421,11 +421,13 @@ def rapport_principal(sujets: list, date: str, personnes: list) -> dict | None:
     sujets = [x for x in sujets if x]
     if not sujets and not date:
         return None
-    res = votes_europeens(" ".join(sujets)[:200], personnes, date, n=3)
-    for r in res:
-        if r.get("reference") and r.get("date"):
-            return r
-    return None
+    res = [r for r in votes_europeens(" ".join(sujets)[:200], personnes, date, n=8)
+           if r.get("reference") and r.get("date")]
+    if not res:
+        return None
+    cible = mots(" ".join(sujets))
+    # le texte dont le titre recoupe le plus les sujets de toutes les affirmations
+    return max(res, key=lambda r: (len(cible & mots(r.get("titre", ""))), r.get("date") == date[:10]))
 
 
 # ---------------------------------------------------------------- 3. recherche web (URLs directes)

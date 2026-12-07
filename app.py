@@ -684,29 +684,60 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     set_job(jid, step="Vérification et notation des faits", progress=78)
     verdicts = {}
     paquets = [faits_idx[k:k + 3] for k in range(0, len(faits_idx), 3)]
-    for n, paquet in enumerate(paquets):
-        try:
-            v = llm_json(PROMPT_FAITS.format(today=time.strftime("%d/%m/%Y"), meta=meta_txt,
-                                             transcript=transcript[:2500],
-                                             items="\n\n".join(lignes[i] for i in paquet)), jid)
-            recus = dicts(v.get("faits"))
-            for pos, x in enumerate(recus):
-                i = as_int(x.get("index"))
-                if i not in paquet:
-                    # l'IA a renuméroté (0, 1, 2…) : on retrouve l'affirmation par sa position
-                    i = paquet[i] if isinstance(i, int) and 0 <= i < len(paquet) else (
-                        paquet[pos] if pos < len(paquet) else None)
-                if i is not None and i not in verdicts:
-                    verdicts[i] = x
-                    vb = str(x.get("verdict") or "")
-                    if vb.lower().startswith("invérifiable"):
-                        _maj_phrase(jid, i, etat="verdict", verdict="Invérifiable", note=None)
-                    else:
-                        _maj_phrase(jid, i, etat="verdict", verdict=libelle(vb), note=calibrer(vb, as_int(x.get("note"))))
-            log(jid, f"paquet {n + 1}/{len(paquets)} : {len(recus)} verdicts reçus pour {len(paquet)} faits")
-        except Exception as e:
-            log(jid, "verdict paquet échoué : " + str(e)[:200])
-        set_job(jid, progress=78 + int(12 * (n + 1) / max(1, len(paquets))))
+    def juger(paquets):
+        for n, paquet in enumerate(paquets):
+            try:
+                v = llm_json(PROMPT_FAITS.format(today=time.strftime("%d/%m/%Y"), meta=meta_txt,
+                                                 transcript=transcript[:2500],
+                                                 items="\n\n".join(lignes[i] for i in paquet)), jid)
+                recus = dicts(v.get("faits"))
+                for pos, x in enumerate(recus):
+                    i = as_int(x.get("index"))
+                    if i not in paquet:
+                        # l'IA a renuméroté (0, 1, 2…) : on retrouve l'affirmation par sa position
+                        i = paquet[i] if isinstance(i, int) and 0 <= i < len(paquet) else (
+                            paquet[pos] if pos < len(paquet) else None)
+                    if i is not None:
+                        verdicts[i] = x
+                        vb = str(x.get("verdict") or "")
+                        if vb.lower().startswith("invérifiable"):
+                            _maj_phrase(jid, i, etat="verdict", verdict="Invérifiable", note=None)
+                        else:
+                            _maj_phrase(jid, i, etat="verdict", verdict=libelle(vb),
+                                        note=calibrer(vb, as_int(x.get("note"))))
+                log(jid, f"paquet {n + 1}/{len(paquets)} : {len(recus)} verdicts reçus pour {len(paquet)} faits")
+            except Exception as e:
+                log(jid, "verdict paquet échoué : " + str(e)[:300])
+
+    juger(paquets)
+    set_job(jid, progress=88)
+
+    # ---- 2e passe : chaque fait resté invérifiable a droit à une recherche Google, puis on rejuge
+    restants = [i for i in faits_idx if not verdicts.get(i) or
+                str(verdicts[i].get("verdict", "")).lower().startswith("invérifiable")]
+    restants = [i for i in restants if not any(pv.get("type") == "google" for pv in preuves_par.get(i, []))]
+    if restants and sources.GOOGLE_KEY:
+        set_job(jid, step="Recherche Google pour les faits encore invérifiables", progress=88)
+
+        def cherche_g(i):
+            p = phrases[i]
+            noms = p.get("personnes", []) + ([orateur] if "identifi" not in orateur.lower() else [])
+            return i, sources.recherche_google(p.get("citation", ""), noms, compteur=memoire.compter)
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            trouves = [(i, g) for i, g in ex.map(cherche_g, restants[:8]) if g]
+        for i, g in trouves:
+            preuves_par.setdefault(i, [])
+            for pv in g:
+                code = "G" + str(len(pool) + 1)
+                pool[code] = pv
+                preuves_par[i].append(pv)
+                lignes[i] = lignes[i].replace("\n   (aucune preuve trouvée)", "") + \
+                    f"\n   {code} (recherche Google) : {pv['titre'][:120]} — {pv['texte'][:1400]}"
+        log(jid, f"2e passe Google : {len(trouves)}/{len(restants)} faits avec de nouvelles preuves")
+        if trouves:
+            ids = [i for i, _ in trouves]
+            juger([ids[k:k + 3] for k in range(0, len(ids), 3)])
+    set_job(jid, progress=90)
 
     def src(codes):
         out = []
