@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 import httpx
-import base
+import base as officiel
 import memoire
 import sources
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -578,11 +578,14 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         vote = p.get("vote") if isinstance(p.get("vote"), dict) else {}
         # un vote se revérifie toujours sur les données officielles (la mémoire peut confondre vote final et vote séparé)
         parle_vote = str(vote.get("parlement", "")).startswith(("europ", "nation"))
+        if parle_vote:  # la mémoire ne sert pas de preuve pour un vote, sauf correction humaine
+            hits = [h for h in hits if h.get("origine") == "correction"]
+            pr = [x for x in pr if x["type"] == "correction"]
         forte = any(h.get("origine") == "correction" for h in hits) or (
             any(h.get("preuve") for h in hits) and not parle_vote)
         if not forte:
             try:  # base officielle : scrutins de l'Assemblée et discours publics
-                pr += base.preuves(p.get("citation", ""), p.get("requete", ""), noms, vote=vote)
+                pr += officiel.preuves(p.get("citation", ""), p.get("requete", ""), noms, vote=vote)
             except Exception as e:
                 log(jid, "base : " + str(e)[:200])
             pr += sources.preuves(p.get("citation", ""), p.get("requete", ""), noms, vote=vote)
@@ -718,7 +721,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     if notes:
         n0, i0 = min(notes)
         if n0 <= 6:
-            a_verifier = {"titre": phrases[i0].get("titre_court", ""),
+            a_verifier = {"titre": phrases[i0].get("titre_court", ""), "note": n0,
                           "resume": " ".join(phrases[i0].get("explication", []))[:200]}
     base.update(phrases=phrases, opinions=opinions, autres_camps=camps,
                 candidats_2027=dicts(v.get("candidats_2027")), a_verifier=a_verifier,
@@ -1001,7 +1004,15 @@ def diag_pe(code: str = "", date: str = "2026-09-16", ref: str = "A10-0200/2026"
 
 @app.on_event("startup")
 def _demarrage():
-    base.lancer_sync()  # met à jour la base de scrutins (au plus une fois par jour)
+    try:  # nettoyage unique : faits « Faux » déduits à tort du vote final du rapport santé des femmes (16/09/2026)
+        officiel._tables()
+        if not officiel._kv("nettoyage_196156"):
+            memoire._exec("DELETE FROM faits WHERE sources LIKE ? AND verdict NOT LIKE ? "
+                          "AND (origine IS NULL OR origine <> ?)", ("%votes/196156%", "Vrai%", "correction"))
+            officiel._kv("nettoyage_196156", "1")
+    except Exception as e:
+        print("nettoyage :", e, flush=True)
+    officiel.lancer_sync()  # met à jour la base de scrutins (au plus une fois par jour)
 
 
 @app.get("/api/base")
@@ -1009,12 +1020,12 @@ def api_base(code: str = "", sync: int = 0, q: str = "", personnes: str = ""):
     if sync or q:
         check_code(code)
     if sync:
-        base.lancer_sync(force=True)
-    r = base.etat()
+        officiel.lancer_sync(force=True)
+    r = officiel.etat()
     if q:
-        r["test"] = base.scrutins(q, [x.strip() for x in personnes.split(",") if x.strip()])
-        r["discours"] = base.discours_theme(q)
-        r["erreurs"] = base.ETAT["erreurs"][-10:] + sources.ERRORS[-5:]
+        r["test"] = officiel.scrutins(q, [x.strip() for x in personnes.split(",") if x.strip()])
+        r["discours"] = officiel.discours_theme(q)
+        r["erreurs"] = officiel.ETAT["erreurs"][-10:] + sources.ERRORS[-5:]
     return r
 
 
@@ -1027,9 +1038,9 @@ def api_qui(code: str = "", theme: str = ""):
         raise HTTPException(400, "Tape un thème, par exemple « retraites ».")
     from concurrent.futures import ThreadPoolExecutor as _TPE
     with _TPE(max_workers=3) as ex:
-        v = ex.submit(base.theme, theme)
-        f = ex.submit(base.faits_theme, theme)
-        d = ex.submit(base.discours_theme, theme)
+        v = ex.submit(officiel.theme, theme)
+        f = ex.submit(officiel.faits_theme, theme)
+        d = ex.submit(officiel.discours_theme, theme)
         def sur(fu):
             try:
                 return fu.result(timeout=40)

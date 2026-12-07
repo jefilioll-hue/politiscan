@@ -496,7 +496,8 @@ def preuves(citation: str, requete: str, personnes: list, max_pages: int = 3, vo
     out += factchecks(citation)
     vote = vote or {}
     if str(vote.get("parlement", "")).startswith("europ") or (EUROPE.search(citation + " " + requete) and vote.get("sujet_en")):
-        out += votes_europeens(vote.get("sujet_en") or "", personnes, vote.get("date") or "", citation=citation)
+        out += votes_europeens(vote.get("sujet_en") or "", personnes, vote.get("date") or "",
+                               citation=citation + " " + requete)
 
     cands = recherche(requete or citation, n=6, officiel=True) + recherche(requete or citation, n=6)
     vus, uniques = set(), []

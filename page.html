@@ -355,7 +355,7 @@ function render(d,id){
     <div class="small mute">${S.nb_phrases} phrases : ${S.nb_notees} notées, ${S.nb_phrases-S.nb_notees} hors note</div>
     ${S.insuffisant?`<div class="small" style="color:var(--orange)">Note calculée sur seulement ${S.nb_notees} fait${S.nb_notees>1?"s":""} vérifié${S.nb_notees>1?"s":""} sur ${S.nb_faits} : pas assez de preuves pour juger la vidéo dans son ensemble.</div>`:""}
   </div>`;
-  if(d.a_verifier&&d.a_verifier.titre)html+=`<div class="card verif stack"><div class="small" style="color:color-mix(in srgb,var(--jaune) 70%,var(--ink));font-weight:700">À vérifier</div><h3>${esc(d.a_verifier.titre)}</h3><div class="mute">${esc(d.a_verifier.resume)}</div></div>`;
+  if(d.a_verifier&&d.a_verifier.titre)html+=`<div class="card verif stack"><div class="small" style="color:color-mix(in srgb,var(--jaune) 70%,var(--ink));font-weight:700">${d.a_verifier.note!=null&&d.a_verifier.note<=4?"Le fait le plus faux":"Le fait le plus fragile"}</div><h3>${esc(d.a_verifier.titre)}</h3><div class="mute">${esc(d.a_verifier.resume)}</div></div>`;
 
   html+=sec("✓","var(--accent)","Fact check",`${faits.length} faits`,faits.map(p=>`
     <details class="item"><summary><span class="n c-${noteCol(p.note)}">${p.note??"?"}</span><div><div class="t">${esc(p.titre_court)}</div><div class="v" style="color:${COL[noteCol(p.note)]}">${esc(p.verdict)}</div></div></summary>
