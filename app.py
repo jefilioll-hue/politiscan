@@ -329,12 +329,38 @@ def modeles_gemini() -> list:
     return liste
 
 
+_GROQ_DISPO = {"liste": None, "quand": 0.0}
+
+
+def modeles_groq() -> list:
+    """Modèles Groq réellement disponibles (Groq retire régulièrement des modèles)."""
+    if _GROQ_DISPO["liste"] is not None and time.time() - _GROQ_DISPO["quand"] < 6 * 3600:
+        return _GROQ_DISPO["liste"]
+    liste = list(GROQ_MODELS)
+    try:
+        r = httpx.get("https://api.groq.com/openai/v1/models", timeout=15,
+                      headers={"Authorization": f"Bearer {GROQ_KEY}"})
+        ids = [m.get("id", "") for m in r.json().get("data", []) if m.get("active", True)]
+        bons = [i for i in ids if not any(x in i for x in ("whisper", "guard", "tts", "playai", "orpheus", "compound",
+                                                             "prompt", "safeguard"))]
+        dispo = [m for m in GROQ_MODELS if m in bons]
+        prefs = ("gpt-oss-120b", "kimi", "llama-4-maverick", "qwen", "deepseek", "llama-4", "gpt-oss")
+        autres = sorted((i for i in bons if i not in dispo and any(p in i for p in prefs)),
+                        key=lambda i: next(k for k, p in enumerate(prefs) if p in i))
+        liste = (dispo + autres)[:4] or liste
+        print("modèles Groq disponibles :", liste, flush=True)
+    except Exception as e:
+        print("liste Groq impossible :", str(e)[:120], flush=True)
+    _GROQ_DISPO.update(liste=liste, quand=time.time())
+    return liste
+
+
 def llm_json(prompt: str, jid: str) -> dict:
     chain = []
     if GEMINI_KEY:
-        chain += [("gemini", m) for m in modeles_gemini()[:2]]
+        chain += [("gemini", m) for m in modeles_gemini()]
     if GROQ_KEY:
-        chain += [("groq", m) for m in GROQ_MODELS]
+        chain += [("groq", m) for m in modeles_groq()]
     if not chain:
         raise RuntimeError("Aucune clé IA configurée (GROQ_API_KEY ou GEMINI_API_KEY).")
     errors = []
@@ -351,8 +377,13 @@ def llm_json(prompt: str, jid: str) -> dict:
             COOLDOWN[model] = time.time() + 15 * 60
             errors.append(f"{model} : quota atteint")
         except Exception as e:
-            if "timed out" in str(e).lower() or "timeout" in str(e).lower():
+            m_ = str(e).lower()
+            if "timed out" in m_ or "timeout" in m_:
                 COOLDOWN[model] = time.time() + 10 * 60  # modèle trop lent en ce moment : on passe au suivant
+            elif "503" in m_ or "unavailable" in m_ or "overloaded" in m_:
+                COOLDOWN[model] = time.time() + 2 * 60  # surchargé : on réessaiera dans 2 min
+            elif "404" in m_ or "not found" in m_ or "decommission" in m_:
+                COOLDOWN[model] = time.time() + 24 * 3600  # modèle retiré
             errors.append(f"{model} : {str(e)[:120]}")
     raise RuntimeError("Tous les modèles IA ont échoué. " + " | ".join(e[:90] for e in errors))
 
