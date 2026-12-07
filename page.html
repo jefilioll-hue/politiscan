@@ -290,6 +290,25 @@ function sec(icon,color,title,sub,inner,open){
 }
 function posPill(p){const k=(p||"").toLowerCase();const c=k.startsWith("pour")?"vert":k.startsWith("contre")?"rouge":"jaune";return`<span class="pill c-${c}">${esc(p||"Autre idée")}</span>`}
 
+function premiereSource(p){const s=(p.sources||[]).find(x=>/^https:\/\//.test(x.url||""));return s?s.url:""}
+function court(t,n){t=String(t||"").replace(/\s+/g," ").trim();return t.length>n?t.slice(0,n-1).replace(/\s\S*$/,"")+"…":t}
+function reponse(d,faits){
+  const pb=faits.filter(p=>p.note==null||p.note<=6).sort((a,b)=>(a.note??5.5)-(b.note??5.5));
+  if(!pb.length)return"";
+  const lignes=pb.slice(0,5).map(p=>{
+    const v=p.note==null?"Invérifiable":p.verdict;
+    const exp=court((p.explication||[]).join(" "),p.note==null?160:230);
+    const src=premiereSource(p);
+    const ic=p.note==null?"❓":p.note>=5?"⚠️":"❌";
+    return`${ic} « ${court(p.citation||p.titre_court,110)} »\n→ ${v}${p.note!=null?" ("+p.note+"/10)":""} : ${exp||"aucune source ne le confirme."}${src?"\nSource : "+src:""}`;
+  });
+  const S=d.score||{};
+  let t=`Bonjour, j'ai vérifié les affirmations de ta vidéo une par une. Certaines ne tiennent pas :\n\n${lignes.join("\n\n")}`;
+  const ok=faits.filter(p=>p.note!=null&&p.note>=7).length;
+  if(ok)t+=`\n\nPour être juste : ${ok} affirmation${ok>1?"s sont exactes":" est exacte"}.`;
+  t+=`\n\nNote globale : ${S.valeur??"–"}/10. Les sources sont ci-dessus, chacun peut vérifier.`;
+  return t.length>2100?t.slice(0,2090)+"…":t;
+}
 function render(d,id){
   show("fiche");
   const F=$("#fiche");
@@ -342,8 +361,16 @@ function render(d,id){
     <div class="item small mute">Analyse produite par une IA${(d.modeles||[]).length?" ("+esc(d.modeles.join(", "))+")":""} à partir de la transcription et d'une recherche web. Les textes et graphiques affichés à l'écran ne sont pas lus. L'IA peut se tromper : ouvre les sources avant de partager.</div>
     ${d.memoire?`<div class="item">Mémoire : ${d.memoire.retrouves||0} fait(s) retrouvé(s) déjà vérifiés, ${d.memoire.ajoutes||0} ajouté(s) à la mémoire. <a href="/memoire?code=${encodeURIComponent(store.get("code")||new URLSearchParams(location.search).get("code")||"")}">Voir la mémoire</a></div>`:""}
     ${(d.sources_web||[]).length?`<div class="item"><b>${d.sources_web.length} sources web consultées</b>${srcList(d.sources_web)}</div>`:""}`);
+  const rep=reponse(d,faits);
+  if(rep)html+=`<div class="card stack"><h3>Répondre à l'auteur</h3>
+    <p class="small mute" style="margin:0">Un commentaire factuel et courtois, prêt à coller sous la vidéo. Tu peux le modifier avant de copier.</p>
+    <textarea id="reptxt" rows="9" style="width:100%;font:15px/1.5 var(--body);padding:12px;border-radius:14px;border:1px solid var(--line);background:var(--bg);color:var(--ink)">${esc(rep)}</textarea>
+    <button id="repcopy">Copier la réponse</button></div>`;
   html+=`<div class="tools"><button class="ghost" id="copy">Copier le résumé</button><a class="btn" href="/" style="text-align:center;text-decoration:none">Nouveau scan</a></div>`;
   F.innerHTML=html;
+  if($("#repcopy"))$("#repcopy").onclick=async()=>{
+    try{await navigator.clipboard.writeText($("#reptxt").value);$("#repcopy").textContent="Réponse copiée"}catch(e){$("#reptxt").select();$("#repcopy").textContent="Sélectionnée : copie-la"}
+  };
   $("#copy").onclick=async()=>{
     const txt=`PolitiScan : ${S.valeur??"–"}/10 (${S.label})\n« ${d.titre} »\n`+faits.map(p=>`• ${p.titre_court} : ${p.verdict} (${p.note??"?"}/10)`).join("\n")+"\n"+location.href;
     try{await navigator.clipboard.writeText(txt);$("#copy").textContent="Copié"}catch(e){$("#copy").textContent="Copie impossible"}
