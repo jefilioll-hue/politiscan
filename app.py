@@ -456,18 +456,20 @@ def llm_json(prompt: str, jid: str) -> dict:
     raise RuntimeError("Tous les modèles IA ont échoué. " + " | ".join(e[:90] for e in errors))
 
 
-def _ocr_images(images: list) -> list:
-    from concurrent.futures import ThreadPoolExecutor
-
-    def lire(f):
+def _ocr_images(images: list, limite_s: float = 150.0) -> list:
+    """OCR local ; le serveur gratuit est lent : on s'arrête au bout de `limite_s` secondes avec ce qu'on a."""
+    debut = time.time()
+    sortie = []
+    for f in images:
+        if time.time() - debut > limite_s:
+            break
         try:
             r = subprocess.run(["tesseract", str(f), "-", "-l", "fra", "--psm", "6"],
-                               capture_output=True, text=True, timeout=60)
-            return r.stdout
+                               capture_output=True, text=True, timeout=40, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
+            sortie.append(r.stdout)
         except Exception:
-            return ""
-    with ThreadPoolExecutor(max_workers=2) as ex:
-        return list(ex.map(lire, images))
+            sortie.append("")
+    return sortie
 
 
 def _assembler(textes: list) -> str:
@@ -498,21 +500,22 @@ def lire_sous_titres(video: Path, jid: str) -> str:
         duree = min(float(d or 30), float(MAX_SECONDS))
     except Exception:
         duree = 30.0
-    pas = max(0.6, duree / 90)  # une image toutes les ~0,6 s, 90 images au plus
+    pas = max(1.0, duree / 45)  # une image par seconde, 45 images au plus (serveur gratuit lent)
     meilleur = ""
+    t0 = time.time()
     # 1re passe : texte blanc (cas le plus courant) ; 2e passe : image en niveaux de gris simple
     for nom, filtre in (("blanc", "lut=y='if(gt(val,205),0,255)'"), ("gris", "null")):
         dossier = video.parent / f"ocr_{nom}"
         dossier.mkdir(exist_ok=True)
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-t", str(MAX_SECONDS), "-vf",
-                        f"fps=1/{pas:.2f},scale=1080:-2,format=gray,{filtre}", str(dossier / "f%03d.png")],
+                        f"fps=1/{pas:.2f},crop=iw:ih*0.5:0:ih*0.38,scale=720:-2,format=gray,{filtre}", str(dossier / "f%03d.png")],
                        check=True, timeout=300)
-        images = sorted(dossier.glob("f*.png"))[:90]
+        images = sorted(dossier.glob("f*.png"))[:45]
         texte = _assembler(_ocr_images(images))
         log(jid, f"OCR {nom} : {len(images)} images, {len(texte)} caractères")
         if len(texte) > len(meilleur):
             meilleur = texte
-        if len(meilleur) >= 150:
+        if len(meilleur) >= 150 or time.time() - t0 > 120:
             break
     return meilleur
 
