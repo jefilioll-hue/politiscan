@@ -396,7 +396,7 @@ def search_ddg(query: str, n: int) -> list:
 
 
 def search_wiki(query: str, n: int) -> list:
-    r = httpx.get("https://fr.wikipedia.org/w/api.php", timeout=20, headers={"User-Agent": "PolitiScan/1.0"},
+    r = httpx.get("https://fr.wikipedia.org/w/api.php", timeout=20, headers=sources.WIKI_UA,
                   params={"action": "query", "list": "search", "srsearch": query, "format": "json", "srlimit": n})
     return [{"titre": "Wikipédia : " + x["title"],
              "url": "https://fr.wikipedia.org/wiki/" + x["title"].replace(" ", "_"),
@@ -406,7 +406,7 @@ def search_wiki(query: str, n: int) -> list:
 
 def web_search(query: str, n: int = 4) -> list:
     out, seen = [], set()
-    for name, fn in (("gnews", search_gnews), ("ddg", search_ddg), ("wiki", search_wiki)):
+    for name, fn in (("gnews", search_gnews), ("bing", lambda q, n: sources.recherche(q, n)), ("wiki", search_wiki)):
         if len(out) >= n:
             break
         try:
@@ -582,7 +582,9 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     for i, p in enumerate(phrases):
         if p.get("type") != "fait":
             _maj_phrase(jid, i, etat="ignoree" if p.get("type") == "hors_note" else "attente")
-    log(jid, f"preuves : {sum(len(v) for v in preuves_par.values())} ; erreurs : {sources.ERRORS[-4:]}")
+    from collections import Counter
+    types = Counter(pv.get("type") for v in preuves_par.values() for pv in v)
+    log(jid, f"preuves : {dict(types)} ; erreurs : {sources.ERRORS[-4:]}")
     sources.ERRORS.clear()
 
     prefixe = {"memoire": "M", "correction": "C", "factcheck": "F", "officiel": "O", "web": "W"}
@@ -606,10 +608,16 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             v = llm_json(PROMPT_FAITS.format(today=time.strftime("%d/%m/%Y"), meta=meta_txt,
                                              transcript=transcript[:2500],
                                              items="\n\n".join(lignes[i] for i in paquet)), jid)
-            for x in dicts(v.get("faits")):
+            recus = dicts(v.get("faits"))
+            for pos, x in enumerate(recus):
                 i = as_int(x.get("index"))
-                if i in paquet:
+                if i not in paquet:
+                    # l'IA a renuméroté (0, 1, 2…) : on retrouve l'affirmation par sa position
+                    i = paquet[i] if isinstance(i, int) and 0 <= i < len(paquet) else (
+                        paquet[pos] if pos < len(paquet) else None)
+                if i is not None and i not in verdicts:
                     verdicts[i] = x
+            log(jid, f"paquet {n + 1}/{len(paquets)} : {len(recus)} verdicts reçus pour {len(paquet)} faits")
         except Exception as e:
             log(jid, "verdict paquet échoué : " + str(e)[:200])
         set_job(jid, progress=78 + int(12 * (n + 1) / max(1, len(paquets))))

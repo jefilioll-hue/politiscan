@@ -118,30 +118,41 @@ def votes_europeens(query: str, personnes: list, n: int = 2) -> list:
 
 # ---------------------------------------------------------------- 3. recherche web (URLs directes)
 def recherche(query: str, n: int = 6, officiel: bool = False) -> list:
+    """Recherche Bing (flux RSS gratuit, liens directs vers les articles)."""
+    import xml.etree.ElementTree as ET
     q = query + (" (" + " OR ".join("site:" + s for s in OFFICIELS[:6]) + ")" if officiel else "")
-    try:
-        from ddgs import DDGS
-        res = DDGS().text(q, region="fr-fr", max_results=n, backend="duckduckgo,brave") or []
-    except Exception as e:
-        ERRORS.append("ddg : " + str(e)[:120])
-        res = []
     out = []
-    for r in res:
-        url = r.get("href", "")
-        if url.startswith("https://"):
-            out.append({"titre": r.get("title", ""), "url": url, "extrait": r.get("body", "")})
+    try:
+        r = httpx.get("https://www.bing.com/search", timeout=12, follow_redirects=True,
+                      headers={"User-Agent": UA, "Accept-Language": "fr-FR,fr;q=0.9"},
+                      params={"q": q, "format": "rss", "setlang": "fr", "cc": "FR", "count": n})
+        if r.status_code != 200:
+            ERRORS.append(f"bing HTTP {r.status_code}")
+            return []
+        for it in ET.fromstring(r.content).iter("item"):
+            url = it.findtext("link") or ""
+            if url.startswith("https://"):
+                out.append({"titre": it.findtext("title") or "", "url": url,
+                            "extrait": re.sub(r"<[^>]+>", "", it.findtext("description") or "")})
+            if len(out) >= n:
+                break
+    except Exception as e:
+        ERRORS.append("bing : " + str(e)[:120])
     return out
+
+
+WIKI_UA = {"User-Agent": "PolitiScan/1.0 (https://github.com/jefilioll-hue/politiscan) httpx"}
 
 
 def wikipedia(query: str, n: int = 1) -> list:
     try:
-        r = httpx.get("https://fr.wikipedia.org/w/api.php", timeout=15, headers={"User-Agent": "PolitiScan/1.0"},
+        r = httpx.get("https://fr.wikipedia.org/w/api.php", timeout=15, headers=WIKI_UA,
                       params={"action": "query", "list": "search", "srsearch": query, "format": "json",
                               "srlimit": n})
         titres = [x["title"] for x in r.json().get("query", {}).get("search", [])]
         out = []
         for t in titres:
-            p = httpx.get("https://fr.wikipedia.org/w/api.php", timeout=15, headers={"User-Agent": "PolitiScan/1.0"},
+            p = httpx.get("https://fr.wikipedia.org/w/api.php", timeout=15, headers=WIKI_UA,
                           params={"action": "query", "prop": "extracts", "explaintext": 1, "titles": t,
                                   "format": "json"}).json()
             txt = next(iter(p.get("query", {}).get("pages", {}).values()), {}).get("extract", "")
