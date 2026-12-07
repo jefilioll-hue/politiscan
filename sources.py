@@ -662,11 +662,20 @@ def recherche_google(citation: str, personnes: list, compteur=None) -> list:
         from google import genai
         from google.genai import types
         client = genai.Client(api_key=GOOGLE_KEY, http_options={"timeout": 90000})
-        r = client.models.generate_content(
-            model=modele_google(),
-            contents=PROMPT_GOOGLE.format(today=_t.strftime("%d/%m/%Y"), citation=citation[:400],
-                                          personnes=", ".join(personnes) or "non précisées"),
-            config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())]))
+        r = None
+        for essai in range(3):  # 503 « forte demande » : souvent passager, on réessaie
+            try:
+                r = client.models.generate_content(
+                    model=modele_google(),
+                    contents=PROMPT_GOOGLE.format(today=_t.strftime("%d/%m/%Y"), citation=citation[:400],
+                                                  personnes=", ".join(personnes) or "non précisées"),
+                    config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())]))
+                break
+            except Exception as e503:
+                if essai < 2 and any(x in str(e503) for x in ("503", "UNAVAILABLE", "overloaded")):
+                    _t.sleep(6 * (essai + 1))
+                    continue
+                raise
         gm = r.candidates[0].grounding_metadata if r.candidates else None
         if compteur:  # compte les vraies requêtes Google lancées (une question peut en déclencher plusieurs)
             compteur(mois, max(1, len(getattr(gm, "web_search_queries", None) or [])))
