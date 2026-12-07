@@ -599,7 +599,21 @@ def as_int(x):
 
 def analyse(video: Path, meta: dict, jid: str) -> dict:
     from concurrent.futures import ThreadPoolExecutor
-    transcript = transcribe(video, jid)
+    lien = meta.get("lien", "")
+    transcript = None
+    try:
+        transcript = memoire.transcription(lien) if lien else None
+    except Exception as e:
+        log(jid, "cache transcription : " + str(e)[:150])
+    if transcript:
+        log(jid, "transcription reprise du cache")
+    else:
+        transcript = transcribe(video, jid)
+        if lien and len(transcript) >= 15:
+            try:
+                memoire.transcription(lien, transcript)
+            except Exception:
+                pass
     if len(transcript) < 15:
         raise RuntimeError("Aucune parole détectée dans la vidéo.")
     meta_txt = json.dumps({k: v for k, v in meta.items() if v and k != "lien"}, ensure_ascii=False)[:1500]
@@ -607,6 +621,19 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     set_job(jid, step="Repérage des affirmations", progress=30)
     partiel(jid, transcription=transcript[:600])
     base = llm_json(PROMPT_EXTRACT.format(today=time.strftime("%d/%m/%Y"), meta=meta_txt, transcript=transcript[:12000]), jid)
+    nb = sum(1 for p in dicts(base.get("phrases")) if p.get("type") == "fait")
+    if nb < 2 and len(transcript) > 800 and base.get("politique") is not False:
+        # extraction trop maigre pour une vidéo longue : on redemande une fois
+        log(jid, f"seulement {nb} fait(s) repéré(s) : nouvel essai d'extraction")
+        try:
+            base2 = llm_json(PROMPT_EXTRACT.format(today=time.strftime("%d/%m/%Y"), meta=meta_txt,
+                                                   transcript=transcript[:12000])
+                             + "\n\nIMPORTANT : liste TOUTES les affirmations vérifiables de la vidéo "
+                               "(chiffres, votes, dates, faits), en général entre 4 et 10.", jid)
+            if sum(1 for p in dicts(base2.get("phrases")) if p.get("type") == "fait") > nb:
+                base = base2
+        except Exception as e:
+            log(jid, "2e extraction échouée : " + str(e)[:150])
     base["transcription"] = transcript
     if not isinstance(base.get("orientation"), dict):
         base["orientation"] = {"bord": str(base.get("orientation") or "neutre"), "raison": ""}
@@ -911,12 +938,19 @@ def run_job(jid: str, url: str | None = None, upload_path: Path | None = None, m
             shutil.rmtree(upload_path.parent, ignore_errors=True)
 
 
-def start_url(url: str) -> str:
+def start_url(url: str, refaire: bool = False) -> str:
     url = (url or "").strip()
     m = re.search(r"https?://\S+", url)
     if not m:
         raise HTTPException(400, "Lien invalide.")
     url = m.group(0)
+    if not refaire:  # vidéo déjà analysée cette semaine : on rouvre la fiche, sans rien repayer
+        try:
+            deja = memoire.scan_recent(url)
+            if deja:
+                return deja
+        except Exception as e:
+            print("scan_recent :", e, flush=True)
     jid = new_job(url)
     threading.Thread(target=run_job, args=(jid,), kwargs={"url": url}, daemon=True).start()
     return jid
@@ -955,17 +989,17 @@ def onglets():
 
 
 @app.get("/scan")
-def scan_get(url: str = "", code: str = ""):
+def scan_get(url: str = "", code: str = "", refaire: int = 0):
     """Utilisé par le raccourci iPhone : ouvre directement la fiche."""
     check_code(code)
-    return RedirectResponse(f"/f/{start_url(url)}", status_code=303)
+    return RedirectResponse(f"/f/{start_url(url, bool(refaire))}", status_code=303)
 
 
 @app.post("/api/scan")
 async def scan_post(request: Request):
     body = await request.json()
     check_code(body.get("code", ""))
-    return {"id": start_url(body.get("url", ""))}
+    return {"id": start_url(body.get("url", ""), bool(body.get("refaire")))}
 
 
 @app.post("/api/upload")

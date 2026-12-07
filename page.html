@@ -408,6 +408,7 @@ function render(d,id){
     <textarea id="reptxt" rows="9" style="width:100%;font:15px/1.5 var(--body);padding:12px;border-radius:14px;border:1px solid var(--line);background:var(--bg);color:var(--ink)">${esc(rep)}</textarea>
     <button id="repcopy">Copier la réponse</button></div>`;
   html+=`<div class="tools"><button class="ghost" id="copy">Copier le résumé</button><a class="btn" href="/" style="text-align:center;text-decoration:none">Nouveau scan</a></div>`;
+  if(safeUrl(m.lien))html+=`<p class="small mute" style="text-align:center">Une vidéo déjà analysée rouvre cette fiche sans refaire de calcul. <a href="/scan?refaire=1&code=${encodeURIComponent(code()||new URLSearchParams(location.search).get("code")||"")}&url=${encodeURIComponent(m.lien)}">Refaire l'analyse</a></p>`;
   F.innerHTML=html;
   document.querySelectorAll(".fixbtn").forEach(b=>b.onclick=()=>{const f=document.querySelector(`.fixform[data-i="${b.dataset.i}"]`);f.hidden=!f.hidden});
   document.querySelectorAll(".fixform").forEach(f=>f.onsubmit=async e=>{e.preventDefault();

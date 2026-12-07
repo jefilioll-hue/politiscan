@@ -291,3 +291,44 @@ def lire_compteur(cle_: str) -> int:
         return row[0][0] if row else 0
     except Exception:
         return 0
+
+
+def cle_video(lien: str) -> str:
+    """Identifiant stable d'une vidéo (code du reel, id TikTok/YouTube), sans les paramètres de partage."""
+    lien = lien or ""
+    for motif in (r"instagram\.com/(?:[^/]+/)?(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)", r"tiktok\.com/.*?/video/(\d+)",
+                  r"(?:youtu\.be/|v=|shorts/)([A-Za-z0-9_-]{6,})", r"vm\.tiktok\.com/([A-Za-z0-9]+)"):
+        m = re.search(motif, lien)
+        if m:
+            return m.group(1)
+    return lien.split("?")[0].rstrip("/")
+
+
+VERSION_ANALYSE = 1796646730  # les fiches faites avant les dernières corrections ne sont pas réutilisées
+
+
+def scan_recent(lien: str, jours: int = 7):
+    """Dernier scan réussi de la même vidéo (pour ne pas repayer l'analyse)."""
+    cle_ = cle_video(lien)
+    if not cle_:
+        return None
+    _ensure()
+    rows = _exec("SELECT id, lien, nb_faits FROM scans WHERE cree > ? AND lien LIKE ? ORDER BY cree DESC LIMIT 10",
+                 (max(time.time() - jours * 86400, VERSION_ANALYSE), f"%{cle_}%"), fetch=True) or []
+    for r in rows:
+        if cle_video(r[1]) == cle_ and (r[2] or 0) > 0:
+            return r[0]
+    return None
+
+
+def transcription(lien: str, texte: str | None = None):
+    """Transcriptions déjà faites, par vidéo (économise la transcription audio)."""
+    cle_ = cle_video(lien)
+    if not cle_:
+        return None
+    _exec("CREATE TABLE IF NOT EXISTS transcriptions (cle TEXT PRIMARY KEY, texte TEXT, cree DOUBLE PRECISION)")
+    if texte is None:
+        r = _exec("SELECT texte FROM transcriptions WHERE cle = ?", (cle_,), fetch=True)
+        return r[0][0] if r else None
+    _exec("INSERT INTO transcriptions (cle, texte, cree) VALUES (?, ?, ?) ON CONFLICT (cle) DO UPDATE SET "
+          "texte = excluded.texte, cree = excluded.cree", (cle_, texte, time.time()))
