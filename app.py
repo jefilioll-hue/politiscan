@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 import httpx
+import base
 import memoire
 import sources
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -573,6 +574,10 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         forte = any(h.get("origine") == "correction" for h in hits) or any(h.get("preuve") for h in hits)
         if not forte:
             vote = p.get("vote") if isinstance(p.get("vote"), dict) else {}
+            try:  # base officielle : scrutins de l'Assemblée et discours publics
+                pr += base.preuves(p.get("citation", ""), p.get("requete", ""), noms, vote=vote)
+            except Exception as e:
+                log(jid, "base : " + str(e)[:200])
             pr += sources.preuves(p.get("citation", ""), p.get("requete", ""), noms, vote=vote)
             # pas de vote, fact-check ni source officielle : recherche Google (quota gratuit mensuel)
             if not any(x["type"] in ("vote", "factcheck", "officiel") for x in pr):
@@ -975,6 +980,23 @@ def diag_pe(code: str = "", date: str = "2026-09-16", ref: str = "A10-0200/2026"
                          "brut_lignes_16": [l[:200] for l in (sources._CACHE.get(("rapport_brut", ref)) or "").split("\n")
                                             if re.search(r"(^|\W)16\.", l)][:5]},
                         media_type="application/json; charset=utf-8")
+
+
+@app.on_event("startup")
+def _demarrage():
+    base.lancer_sync()  # met à jour la base de scrutins (au plus une fois par jour)
+
+
+@app.get("/api/base")
+def api_base(code: str = "", sync: int = 0, q: str = "", personnes: str = ""):
+    if sync or q:
+        check_code(code)
+    if sync:
+        base.lancer_sync(force=True)
+    r = base.etat()
+    if q:
+        r["test"] = base.scrutins(q, [x.strip() for x in personnes.split(",") if x.strip()])
+    return r
 
 
 @app.get("/healthz")

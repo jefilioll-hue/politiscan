@@ -1,0 +1,343 @@
+"""Base de connaissances de PolitiScan, remplie à l'avance avec des sources officielles :
+
+1. Tous les scrutins publics de l'Assemblée nationale (16e et 17e législatures) : résultat, vote de
+   chaque groupe et de chaque député. Données ouvertes officielles (data.assemblee-nationale.fr),
+   téléchargées une fois puis mises à jour chaque jour.
+2. Les discours et interviews publiés par vie-publique.fr (service public), qui gardent les mots exacts
+   des responsables politiques.
+"""
+import io
+import json
+import math
+import os
+import re
+import threading
+import time
+import zipfile
+
+import httpx
+
+import memoire
+import sources
+
+AN = "https://data.assemblee-nationale.fr/static/openData/repository/{leg}"
+LEGISLATURES = [int(x) for x in os.environ.get("AN_LEGISLATURES", "16,17").split(",") if x.strip()]
+ETAT = {"en_cours": False, "erreurs": [], "derniere": 0.0, "message": ""}
+_INDEX = {"lignes": None, "idf": {}, "acteurs": None, "groupes": None}
+_LOCK = threading.Lock()
+
+
+# ---------------------------------------------------------------- stockage
+def _tables():
+    memoire._exec("""CREATE TABLE IF NOT EXISTS scrutins_an (uid TEXT PRIMARY KEY, leg INTEGER, numero INTEGER,
+        date TEXT, titre TEXT, sort TEXT, pour INTEGER, contre INTEGER, abst INTEGER, groupes TEXT, nominatif TEXT)""")
+    memoire._exec("CREATE TABLE IF NOT EXISTS base_kv (cle TEXT PRIMARY KEY, val TEXT)")
+
+
+def _kv(cle, val=None):
+    if val is None:
+        r = memoire._exec("SELECT val FROM base_kv WHERE cle = ?", (cle,), fetch=True)
+        return r[0][0] if r else None
+    memoire._exec("INSERT INTO base_kv (cle, val) VALUES (?, ?) ON CONFLICT (cle) DO UPDATE SET val = excluded.val",
+                  (cle, val))
+
+
+def _telecharger(url: str) -> zipfile.ZipFile:
+    chemin = "/tmp/" + re.sub(r"[^A-Za-z0-9]+", "_", url)[-80:]
+    with httpx.stream("GET", url, timeout=180, follow_redirects=True,
+                      headers={"User-Agent": sources.UA}) as r:
+        r.raise_for_status()
+        with open(chemin, "wb") as f:
+            for bloc in r.iter_bytes(1 << 16):
+                f.write(bloc)
+    return zipfile.ZipFile(chemin)
+
+
+def _liste(x):
+    if not x:
+        return []
+    return x if isinstance(x, list) else [x]
+
+
+def _txt(x):
+    if isinstance(x, dict):
+        return x.get("#text") or ""
+    return x or ""
+
+
+# ---------------------------------------------------------------- synchronisation
+def _sync_acteurs():
+    """Noms des députés (PA…) et noms des groupes politiques (PO…)."""
+    acteurs = json.loads(_kv("an_acteurs") or "{}")
+    groupes = json.loads(_kv("an_groupes") or "{}")
+    for leg in LEGISLATURES:
+        url = f"{AN.format(leg=leg)}/amo/deputes_actifs_mandats_actifs_organes/AMO10_deputes_actifs_mandats_actifs_organes.json.zip"
+        try:
+            z = _telecharger(url)
+        except Exception as e:
+            ETAT["erreurs"].append(f"députés {leg} : {str(e)[:150]}")
+            continue
+        for nom in z.namelist():
+            if not nom.endswith(".json"):
+                continue
+            try:
+                d = json.loads(z.read(nom))
+            except Exception:
+                continue
+            if "acteur" in d:
+                a = d["acteur"]
+                uid = _txt(a.get("uid"))
+                ident = (a.get("etatCivil") or {}).get("ident") or {}
+                if uid:
+                    acteurs[uid] = f"{ident.get('prenom', '')} {ident.get('nom', '')}".strip()
+            elif "organe" in d:
+                o = d["organe"]
+                if o.get("codeType") == "GP":
+                    groupes[_txt(o.get("uid"))] = o.get("libelleAbrev") or o.get("libelleAbrege") or o.get("libelle") or ""
+    _kv("an_acteurs", json.dumps(acteurs, ensure_ascii=False))
+    _kv("an_groupes", json.dumps(groupes, ensure_ascii=False))
+    return acteurs, groupes
+
+
+def _ligne_scrutin(s: dict, leg: int):
+    synth = (s.get("syntheseVote") or {}).get("decompte") or {}
+    groupes, nominatif = [], {"P": [], "C": [], "A": [], "N": []}
+    org = ((s.get("ventilationVotes") or {}).get("organe") or {}).get("groupes") or {}
+    for g in _liste(org.get("groupe")):
+        v = g.get("vote") or {}
+        dv = v.get("decompteVoix") or {}
+        groupes.append([g.get("organeRef"), v.get("positionMajoritaire") or "",
+                        int(dv.get("pour") or 0), int(dv.get("contre") or 0), int(dv.get("abstentions") or 0)])
+        dn = v.get("decompteNominatif") or {}
+        for cle_json, lettre in (("pours", "P"), ("contres", "C"), ("abstentions", "A"), ("nonVotants", "N")):
+            for vt in _liste((dn.get(cle_json) or {}).get("votant")):
+                ref = (vt or {}).get("acteurRef") or ""
+                if ref.startswith("PA"):
+                    nominatif[lettre].append(ref[2:])
+    titre = s.get("titre") or ((s.get("objet") or {}).get("libelle")) or ""
+    return (s.get("uid"), leg, int(s.get("numero") or 0), s.get("dateScrutin") or "", titre[:600],
+            ((s.get("sort") or {}).get("code")) or "", int(synth.get("pour") or 0), int(synth.get("contre") or 0),
+            int(synth.get("abstentions") or 0), json.dumps(groupes),
+            ";".join(k + ":" + ",".join(v) for k, v in nominatif.items() if v))
+
+
+def _sync_scrutins():
+    connus = {r[0] for r in memoire._exec("SELECT uid FROM scrutins_an", fetch=True) or []}
+    ajoutes = 0
+    sql = """INSERT INTO scrutins_an (uid, leg, numero, date, titre, sort, pour, contre, abst, groupes, nominatif)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (uid) DO NOTHING"""
+    for leg in LEGISLATURES:
+        try:
+            z = _telecharger(f"{AN.format(leg=leg)}/loi/scrutins/Scrutins.json.zip")
+        except Exception as e:
+            ETAT["erreurs"].append(f"scrutins {leg} : {str(e)[:150]}")
+            continue
+        lot = []
+        for nom in z.namelist():
+            uid = nom.rsplit("/", 1)[-1].replace(".json", "")
+            if not nom.endswith(".json") or uid in connus:
+                continue
+            try:
+                s = json.loads(z.read(nom)).get("scrutin") or {}
+                lot.append(_ligne_scrutin(s, leg))
+            except Exception as e:
+                ETAT["erreurs"].append(f"{uid} : {str(e)[:80]}")
+                continue
+            if len(lot) >= 100:
+                ajoutes += _inserer(sql, lot)
+                lot = []
+                ETAT["message"] = f"législature {leg} : {ajoutes} scrutins ajoutés"
+        ajoutes += _inserer(sql, lot)
+    return ajoutes
+
+
+def _inserer(sql, lot):
+    if not lot:
+        return 0
+    with memoire._LOCK:
+        c = memoire.conn()
+        cur = c.cursor()
+        cur.executemany(memoire._q(sql), lot)
+        if not memoire.DB_URL:
+            c.commit()
+    return len(lot)
+
+
+def synchroniser(force: bool = False):
+    """Met à jour la base (au plus une fois par jour). Tourne en tâche de fond."""
+    if ETAT["en_cours"]:
+        return
+    ETAT["en_cours"] = True
+    try:
+        _tables()
+        derniere = float(_kv("an_sync") or 0)
+        ETAT["derniere"] = derniere
+        if not force and time.time() - derniere < 86400:
+            return
+        ETAT["erreurs"] = []
+        ETAT["message"] = "téléchargement des députés"
+        _sync_acteurs()
+        ETAT["message"] = "téléchargement des scrutins"
+        n = _sync_scrutins()
+        if not ETAT["erreurs"] or n:
+            _kv("an_sync", str(time.time()))
+            ETAT["derniere"] = time.time()
+        ETAT["message"] = f"terminé : {n} nouveaux scrutins"
+        with _LOCK:
+            _INDEX["lignes"] = None  # on recharge l'index à la prochaine recherche
+    except Exception as e:
+        ETAT["erreurs"].append("sync : " + str(e)[:200])
+    finally:
+        ETAT["en_cours"] = False
+        for f in os.listdir("/tmp"):
+            if f.endswith("_zip"):
+                try:
+                    os.remove("/tmp/" + f)
+                except Exception:
+                    pass
+
+
+def lancer_sync(force: bool = False):
+    threading.Thread(target=synchroniser, args=(force,), daemon=True).start()
+
+
+# ---------------------------------------------------------------- recherche
+def _racines(t: str) -> set:
+    return {w[:6] for w in memoire.mots(t) if not w.isdigit()}
+
+
+def _index():
+    with _LOCK:
+        if _INDEX["lignes"] is not None:
+            return _INDEX
+        rows = memoire._exec("SELECT uid, leg, numero, date, titre, sort, pour, contre, abst FROM scrutins_an",
+                             fetch=True) or []
+        lignes, df = [], {}
+        for r in rows:
+            rc = _racines(r[4])
+            lignes.append((r, rc))
+            for w in rc:
+                df[w] = df.get(w, 0) + 1
+        n = max(1, len(lignes))
+        _INDEX["lignes"] = lignes
+        _INDEX["idf"] = {w: math.log(n / c) for w, c in df.items()}
+        _INDEX["acteurs"] = json.loads(_kv("an_acteurs") or "{}")
+        _INDEX["groupes"] = json.loads(_kv("an_groupes") or "{}")
+        return _INDEX
+
+
+def _date_fr(d: str) -> str:
+    try:
+        a, m, j = d[:10].split("-")
+        return f"{j}/{m}/{a}"
+    except Exception:
+        return d
+
+
+POS = {"P": "pour", "C": "contre", "A": "abstention", "N": "non-votant"}
+
+
+def scrutins(texte: str, personnes: list, date: str = "", n: int = 2) -> list:
+    """Les scrutins de l'Assemblée qui correspondent le mieux à l'affirmation, avec les votes des groupes
+    et des personnes citées."""
+    try:
+        ix = _index()
+    except Exception as e:
+        ETAT["erreurs"].append("index : " + str(e)[:150])
+        return []
+    if not ix["lignes"]:
+        return []
+    cible = _racines(texte)
+    idf = ix["idf"]
+    notes = []
+    for r, rc in ix["lignes"]:
+        commun = cible & rc
+        if len(commun) < 2:
+            continue
+        score = sum(idf.get(w, 0) for w in commun)
+        if str(r[4]).lower().startswith("l'ensemble"):
+            score *= 1.4  # le vote final d'un texte compte plus qu'un amendement
+        if date and r[3][:7] == date[:7]:
+            score *= 1.5
+        notes.append((score, r))
+    notes.sort(key=lambda x: -x[0])
+    if not notes or notes[0][0] < 6:
+        return []
+    acteurs = ix["acteurs"]
+    cles_personnes = {memoire.cle(p): p for p in personnes if p}
+    ids_personnes = {uid[2:]: nom for uid, nom in acteurs.items() if memoire.cle(nom) in cles_personnes}
+    out = []
+    for score, r in notes[:n]:
+        uid, leg, numero, date_s, titre, sort, pour, contre, abst = r
+        detail = memoire._exec("SELECT groupes, nominatif FROM scrutins_an WHERE uid = ?", (uid,), fetch=True)
+        groupes_txt, perso = [], []
+        if detail:
+            for ref, pos, p_, c_, a_ in json.loads(detail[0][0] or "[]"):
+                nom_g = ix["groupes"].get(ref) or ref
+                groupes_txt.append(f"{nom_g} : {pos or '?'} ({p_} pour, {c_} contre, {a_} abst.)")
+            positions = {}
+            for bloc in (detail[0][1] or "").split(";"):
+                if ":" in bloc:
+                    lettre, ids = bloc.split(":", 1)
+                    for i in ids.split(","):
+                        positions[i] = POS.get(lettre, lettre)
+            for i, nom in ids_personnes.items():
+                perso.append(f"{nom} : {positions.get(i, 'absent(e) ou n’a pas pris part au vote')}")
+        texte_preuve = (f"Scrutin public n°{numero} de l'Assemblée nationale ({leg}e législature) du {_date_fr(date_s)} "
+                        f"sur {titre}. Résultat : {sort} — {pour} pour, {contre} contre, {abst} abstentions. "
+                        f"Vote par groupe : {' ; '.join(groupes_txt)}.")
+        if perso:
+            texte_preuve += " Vote des personnes citées : " + " ; ".join(perso) + "."
+        out.append({"titre": f"Assemblée nationale — scrutin n°{numero} du {_date_fr(date_s)}",
+                    "url": f"https://www.assemblee-nationale.fr/dyn/{leg}/scrutins/{numero}",
+                    "type": "vote", "texte": texte_preuve[:2500]})
+    return out
+
+
+def discours(citation: str, requete: str, personnes: list) -> list:
+    """Discours et interviews officiels (vie-publique.fr) des personnes citées sur ce sujet."""
+    if not personnes:
+        return []
+    cible = sources.mots(citation + " " + requete)
+    out = []
+    for p in personnes[:2]:
+        res = sources.recherche(f'site:vie-publique.fr discours "{p}" {requete or citation[:120]}', n=6)
+        res = [c for c in res if "/discours/" in c["url"]
+               and memoire.cle(p).split("-")[-1] in memoire.cle(c["titre"] + " " + c["extrait"])]
+        for c in res[:1]:
+            t = sources.lire_page(c["url"])
+            ps = sources.passages(t, cible | sources.mots(p)) if t else []
+            if ps:
+                out.append({"titre": "Discours officiel (vie-publique.fr) : " + c["titre"][:150], "url": c["url"],
+                            "type": "officiel", "texte": " […] ".join(ps)})
+    return out
+
+
+VOTE_NATIONAL = re.compile(r"vot|assembl|d[ée]put|loi\b|lois\b|amendement|projet de loi|proposition de loi|"
+                           r"motion|censure|h[ée]micycle|parlement", re.I)
+
+
+def preuves(citation: str, requete: str, personnes: list, vote: dict | None = None) -> list:
+    vote = vote or {}
+    out = []
+    texte = citation + " " + requete
+    if str(vote.get("parlement", "")).startswith("nation") or (
+            VOTE_NATIONAL.search(texte) and not str(vote.get("parlement", "")).startswith("europ")):
+        out += scrutins(texte, personnes, vote.get("date") or "")
+    try:
+        out += discours(citation, requete, personnes)
+    except Exception as e:
+        ETAT["erreurs"].append("discours : " + str(e)[:120])
+    return out
+
+
+def etat() -> dict:
+    try:
+        n = memoire._exec("SELECT leg, COUNT(*), MIN(date), MAX(date) FROM scrutins_an GROUP BY leg", fetch=True) or []
+    except Exception:
+        n = []
+    return {"scrutins": [{"legislature": r[0], "nombre": r[1], "du": r[2], "au": r[3]} for r in n],
+            "deputes": len(json.loads(_kv("an_acteurs") or "{}")) if n else 0,
+            "en_cours": ETAT["en_cours"], "message": ETAT["message"],
+            "derniere_maj": time.strftime("%d/%m/%Y %H:%M", time.localtime(ETAT["derniere"])) if ETAT["derniere"] else None,
+            "erreurs": ETAT["erreurs"][-10:]}
