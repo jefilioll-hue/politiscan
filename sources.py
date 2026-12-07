@@ -427,7 +427,7 @@ def rapport_principal(sujets: list, date: str, personnes: list) -> dict | None:
         return None
     cible = mots(" ".join(sujets))
     # le texte dont le titre recoupe le plus les sujets de toutes les affirmations
-    return max(res, key=lambda r: (len(cible & mots(r.get("titre", ""))), r.get("date") == date[:10]))
+    return max(res, key=lambda r: (r.get("date") == date[:10], len(cible & mots(r.get("titre", ""))), r.get("date", "")))
 
 
 # ---------------------------------------------------------------- 3. recherche web (URLs directes)
@@ -577,6 +577,34 @@ et positions exactes. Nomme la source de chaque fait. Ne donne PAS de verdict. S
 trancher, dis-le clairement."""
 
 
+_GMOD = {"nom": None}
+
+
+def _version(n: str) -> float:
+    m = re.search(r"(\d+(?:\.\d+)?)", n)
+    return float(m.group(1)) if m else 0.0
+
+
+def modele_google() -> str:
+    """Le modèle « flash » le plus récent et stable que la clé de recherche peut utiliser."""
+    if _GMOD["nom"]:
+        return _GMOD["nom"]
+    nom = GOOGLE_MODEL
+    try:
+        from google import genai
+        client = genai.Client(api_key=GOOGLE_KEY)
+        noms = [(m.name or "").replace("models/", "") for m in client.models.list()]
+        bons = [n for n in noms if "flash" in n and not any(
+            x in n for x in ("lite", "preview", "image", "tts", "audio", "live", "embedding", "thinking", "exp"))]
+        if bons and GOOGLE_MODEL not in bons:
+            nom = max(bons, key=_version)
+    except Exception as e:
+        ERRORS.append("google modèles : " + str(e)[:100])
+    _GMOD["nom"] = nom
+    print("modèle de recherche Google :", nom, flush=True)
+    return nom
+
+
 def recherche_google(citation: str, personnes: list, compteur=None) -> list:
     """Une requête Gemini avec l'outil Google Search ; renvoie la synthèse sourcée comme preuve."""
     import time as _t
@@ -591,7 +619,7 @@ def recherche_google(citation: str, personnes: list, compteur=None) -> list:
         from google.genai import types
         client = genai.Client(api_key=GOOGLE_KEY)
         r = client.models.generate_content(
-            model=GOOGLE_MODEL,
+            model=modele_google(),
             contents=PROMPT_GOOGLE.format(today=_t.strftime("%d/%m/%Y"), citation=citation[:400],
                                           personnes=", ".join(personnes) or "non précisées"),
             config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())]))

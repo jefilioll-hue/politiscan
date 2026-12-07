@@ -318,7 +318,8 @@ def modeles_gemini() -> list:
                 noms.append(n)
         dispo = [m for m in voulus if m in noms]
         # puis les autres « flash » : versions stables d'abord, les plus récentes en premier
-        autres = sorted((n for n in noms if n not in dispo), key=lambda n: ("preview" in n, "lite" in n))
+        autres = sorted((n for n in noms if n not in dispo),
+                        key=lambda n: ("preview" in n, "lite" in n, -sources._version(n)))
         liste = (dispo + autres)[:4] or voulus
         print("modèles Gemini disponibles :", liste, flush=True)
     except Exception as e:
