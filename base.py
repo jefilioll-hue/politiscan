@@ -256,13 +256,20 @@ def scrutins(texte: str, personnes: list, date: str = "", n: int = 2) -> list:
     if not ix["lignes"]:
         return []
     notes = _classer(ix, texte, date)
-    if not notes or notes[0][0] < 6:
+    if not notes or notes[0][0] < 8:
         return []
     return _formater(ix, notes, personnes, n)
 
 
+# mots trop généraux pour reconnaître un vote précis
+GENERIQUES = {_r for _r in ("vote", "voter", "votes", "contre", "pour", "abstention", "abstenu", "assemblee", "depute",
+                            "deputes", "groupe", "amendement", "rassemblement", "national", "insoumis", "francais",
+                            "france", "marine", "pen", "bardella", "jordan", "fois", "toujours", "jamais", "propose",
+                            "proposition", "texte", "mesure", "mesures", "article")}
+
+
 def _classer(ix, texte, date="", final_seul=False, mini=2):
-    cible = _racines(texte)
+    cible = _racines(texte) - {_racine(w) for w in GENERIQUES}
     idf = ix["idf"]
     notes = []
     for r, rc in ix["lignes"]:
