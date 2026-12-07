@@ -953,18 +953,24 @@ def page_memoire(code: str = "", personne: str = ""):
 
 
 @app.get("/api/diag_pe")
-def diag_pe(code: str = "", date: str = "2026-09-16", ref: str = "A10-0200/2026"):
+def diag_pe(code: str = "", date: str = "2026-09-16", ref: str = "A10-0200/2026", refresh: int = 0):
     check_code(code)
     sources.ERRORS.clear()
     votes = sources.releve_seance(date)
     du_rapport = [v for v in votes if ref in v["libelle"]]
+    if refresh:
+        sources._CACHE.pop(("rapport", ref), None)
     rap = sources.paragraphes_rapport(ref) or {}
     return JSONResponse({"votes_seance": len(votes), "votes_rapport": len(du_rapport),
                          "exemples": [{"libelle": v["libelle"], "totaux": {k: d["nombre"] for k, d in v["res"].items()}}
                                       for v in du_rapport[:12]],
                          "paragraphes": len(rap.get("paras", {})),
                          "para_exemple": {k: v[:160] for k, v in list(rap.get("paras", {}).items())[:4]},
-                         "erreurs": sources.ERRORS}, media_type="application/json; charset=utf-8")
+                         "erreurs": sources.ERRORS,
+                         "brut_debut": (sources._CACHE.get(("rapport_brut", ref)) or "")[:700],
+                         "brut_lignes_16": [l[:200] for l in (sources._CACHE.get(("rapport_brut", ref)) or "").split("\n")
+                                            if re.search(r"(^|\W)16\.", l)][:5]},
+                        media_type="application/json; charset=utf-8")
 
 
 @app.get("/healthz")

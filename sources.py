@@ -233,16 +233,31 @@ def paragraphes_rapport(reference: str) -> dict:
         if not texte:
             ERRORS.append(f"rapport {reference} illisible")
             return {}
-        paras, cle_cour = {}, None
-        for ligne in texte.split("\n"):
-            ligne = ligne.strip()
-            ligne = re.sub(r"^[>*#\-\s]+", "", ligne.replace("**", "").replace("__", ""))
+        paras, cle_cour, attente = {}, None, None
+        for brut in texte.split("\n"):
+            ligne = re.sub(r"^[>*#\-\s]+", "", brut.replace("**", "").replace("__", "")).strip()
+            if ligne.startswith("|"):  # paragraphe présenté en tableau : | 12. | texte |
+                cells = [c.strip() for c in ligne.strip("|").split("|")]
+                cells = [c for c in cells if c and not re.fullmatch(r":?-{2,}:?", c)]
+                if cells and re.fullmatch(r"(\d{1,3}|[A-Z]{1,3})\.?", cells[0]) and len(cells) > 1:
+                    cle_cour = cells[0].rstrip(".")
+                    paras.setdefault(cle_cour, " ".join(cells[1:]))
+                    continue
+                ligne = " ".join(cells)
+            if attente and ligne:  # numéro seul sur sa ligne, texte à la ligne suivante
+                paras.setdefault(attente, ligne)
+                cle_cour, attente = attente, None
+                continue
+            if re.fullmatch(r"(\d{1,3}|[A-Z]{1,3})\.", ligne):
+                attente = ligne.rstrip(".")
+                continue
             mm = re.match(r"^(\d{1,3}|[A-Z]{1,3})\.\s+(.*)", ligne)
             if mm:
                 cle_cour = mm.group(1)
                 paras.setdefault(cle_cour, mm.group(2))
-            elif cle_cour and ligne and len(paras[cle_cour]) < 1500:
+            elif cle_cour and ligne and cle_cour in paras and len(paras[cle_cour]) < 1500:
                 paras[cle_cour] += " " + ligne
+        _CACHE[("rapport_brut", reference)] = texte[:200000]
         return {"url": url, "paras": paras}
     return _cache(("rapport", reference), charger)
 
