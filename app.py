@@ -79,7 +79,7 @@ def score_label(score):
 
 # barème : chaque verdict a sa plage de notes
 BAREME = [("globalement exact", 7, 8), ("plutôt vrai", 7, 8), ("exact", 9, 10), ("vrai", 9, 10),
-          ("approximatif", 5, 6), ("trompeur", 3, 4), ("inexact", 1, 2), ("faux", 1, 2)]
+          ("approximatif", 5, 6), ("trompeur", 3, 4), ("inexact", 0, 2), ("faux", 0, 2)]
 # libellés affichés
 LIBELLE = {"globalement exact": "Plutôt vrai", "plutôt vrai": "Plutôt vrai", "exact": "Vrai", "vrai": "Vrai",
            "approximatif": "Approximatif", "trompeur": "Trompeur", "inexact": "Faux", "faux": "Faux"}
@@ -114,7 +114,7 @@ def compute_score(result: dict) -> dict:
             n = calibrer(p.get("verdict", ""), n)
             p["verdict"] = libelle(p.get("verdict", ""))
         if p.get("type") == "fait" and isinstance(n, (int, float)):
-            p["note"] = max(1, min(10, round(n)))
+            p["note"] = max(0, min(10, round(n)))
             notes.append(p["note"])
         else:
             p["note"] = None
@@ -538,7 +538,8 @@ Affirmations factuelles à juger, chacune avec ses PREUVES numérotées :
 
 Règles :
 - Juge chaque affirmation UNIQUEMENT à partir de ses preuves. Barème strict : Exact = 9-10,
-  Globalement exact = 7-8, Approximatif = 5-6, Trompeur = 3-4, Inexact = 1-2, Invérifiable = note null.
+  Globalement exact = 7-8, Approximatif = 5-6, Trompeur = 3-4, Inexact = 0-2 (0 = totalement faux : la source dit exactement le contraire),
+  Invérifiable = note null.
 - Tu DOIS recopier dans "preuve" un extrait mot pour mot (10 à 40 mots) d'UNE preuve qui justifie ton verdict,
   et donner son code dans "source". Si aucune preuve ne permet de trancher, verdict "Invérifiable", note null,
   preuve vide. N'invente jamais de chiffre, de date ou de citation.

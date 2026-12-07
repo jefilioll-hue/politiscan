@@ -260,7 +260,7 @@ const ASTUCES=["On sépare les faits (vérifiables) des opinions (débat) : seul
 "Les pages sont lues en entier : l'IA doit recopier mot pour mot le passage qui prouve son verdict.",
 "Si un verdict te semble faux, touche « Signaler une erreur » : ta correction sera prioritaire la prochaine fois.",
 "La note globale est la moyenne des faits vérifiables. Une phrase « Invérifiable » ne compte pas.",
-"Barème : Vrai 9-10 · Plutôt vrai 7-8 · Approximatif 5-6 · Trompeur 3-4 · Faux 1-2.",
+"Barème : Vrai 9-10 · Plutôt vrai 7-8 · Approximatif 5-6 · Trompeur 3-4 · Faux 0-2.",
 "Les notes portent sur des phrases, jamais sur la personne.",
 "Astuce : ouvre toujours la source d'un fait « Faux » avant de le partager."];
 let shown=0,target=0,tipI=0;
@@ -446,7 +446,7 @@ function render(d,id){
   html+=sec("⚖","#4b5563","Comment on a noté","Méthode",`
     <div class="item"><b>${esc(S.formule)}</b></div>
     <div class="item">${S.nb_phrases} phrases : ${S.nb_notees} notées, ${S.nb_phrases-S.nb_notees} hors note. Seuls les faits vérifiables sont notés ; les opinions ne comptent pas dans la note.</div>
-    <div class="item">Chaque phrase : Vrai 9-10 · Plutôt vrai 7-8 · Approximatif 5-6 · Trompeur 3-4 · Faux 1-2 · Invérifiable non noté. Note globale : 8 à 10 Fiable · 6 à 7,9 À nuancer · 4 à 5,9 Douteux · moins de 4 Trompeur. Les notes portent sur des phrases, pas sur la personne.</div>
+    <div class="item">Chaque phrase : Vrai 9-10 · Plutôt vrai 7-8 · Approximatif 5-6 · Trompeur 3-4 · Faux 0-2 · Invérifiable non noté. Note globale : 8 à 10 Fiable · 6 à 7,9 À nuancer · 4 à 5,9 Douteux · moins de 4 Trompeur. Les notes portent sur des phrases, pas sur la personne.</div>
     <div class="item small mute">Analyse produite par une IA${(d.modeles||[]).length?" ("+esc(d.modeles.join(", "))+")":""} à partir de la transcription et d'une recherche web. Les textes et graphiques affichés à l'écran ne sont pas lus. L'IA peut se tromper : ouvre les sources avant de partager.</div>
     ${d.preuves?`<div class="item">Preuves utilisées : ${d.preuves.officielles} source(s) officielle(s) ou vote(s), ${d.preuves.google||0} recherche(s) Google, ${d.preuves.factchecks} fact-check(s) publié(s), ${d.preuves.pages} page(s) lue(s) en entier. Chaque verdict doit citer mot pour mot un passage de sa source ; sinon il est signalé « sans preuve citée ».</div>`:""}
     ${d.memoire?`<div class="item">Mémoire : ${d.memoire.retrouves||0} fait(s) retrouvé(s) déjà vérifiés, ${d.memoire.ajoutes||0} ajouté(s) à la mémoire. <a href="/memoire?code=${encodeURIComponent(store.get("code")||new URLSearchParams(location.search).get("code")||"")}">Voir la mémoire</a></div>`:""}
