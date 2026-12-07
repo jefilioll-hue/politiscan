@@ -952,6 +952,23 @@ def page_memoire(code: str = "", personne: str = ""):
     return f"<!DOCTYPE html><html lang='fr'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Mémoire PolitiScan</title>{css}<div class='w'>{body}</div></html>"
 
 
+@app.get("/api/diag_pe")
+def diag_pe(code: str = "", date: str = "2026-09-16", ref: str = "A10-0200/2026"):
+    check_code(code)
+    sources.ERRORS.clear()
+    votes = sources.releve_seance(date)
+    du_rapport = [v for v in votes if ref in v["libelle"]]
+    rap = sources.paragraphes_rapport(ref) or {}
+    return JSONResponse({"votes_seance": len(votes), "votes_rapport": len(du_rapport),
+                         "exemples": [{"libelle": v["libelle"], "totaux": {k: d["nombre"] for k, d in v["res"].items()},
+                                       "bardella": [k for k, d in v["res"].items()
+                                                    if any("bardella" in sources.norm(n) for n in d["noms"])]}
+                                      for v in du_rapport[:12]],
+                         "paragraphes": len(rap.get("paras", {})),
+                         "para_exemple": {k: v[:160] for k, v in list(rap.get("paras", {}).items())[:4]},
+                         "erreurs": sources.ERRORS}, media_type="application/json; charset=utf-8")
+
+
 @app.get("/healthz")
 def health():
     return {"ok": True}
