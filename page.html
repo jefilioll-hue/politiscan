@@ -338,6 +338,39 @@ function reponse(d,faits){
   t+=`\n\nNote : ${d.score&&d.score.valeur!=null?String(d.score.valeur).replace(".",","):"–"}/10. Détails et sources : ${location.origin+location.pathname}`;
   return t;
 }
+function partagerImage(d,faits,btn){
+  const W=1080,H=1350,c=document.createElement("canvas");c.width=W;c.height=H;const g=c.getContext("2d");
+  const C={vert:"#1f9d55",jaune:"#d9a400",orange:"#e06a1b",rouge:"#c8243a",gris:"#9aa0aa"};
+  g.fillStyle="#f3f1ec";g.fillRect(0,0,W,H);
+  g.fillStyle="#2f3dbf";g.fillRect(0,0,W,14);
+  const lignes=(t,x,y,max,lh,font,col,nmax)=>{g.font=font;g.fillStyle=col;const mots=String(t||"").split(" ");let l="",n=0;
+    for(const m of mots){const e=l?l+" "+m:m;if(g.measureText(e).width>max&&l){if(++n>=nmax){g.fillText(l+"…",x,y);return y+lh}g.fillText(l,x,y);y+=lh;l=m}else l=e}
+    if(l){g.fillText(l,x,y);y+=lh}return y};
+  g.font="800 44px system-ui,sans-serif";g.fillStyle="#16181d";g.fillText("PolitiScan",70,100);
+  g.font="500 28px system-ui,sans-serif";g.fillStyle="#6a6f7a";g.fillText("Fact-check de vidéo politique",70,140);
+  let y=lignes("« "+(d.titre||"")+" »",70,230,940,58,"800 46px system-ui,sans-serif","#16181d",3);
+  const S=d.score||{},col=C[S.couleur]||C.gris;
+  g.font="900 150px system-ui,sans-serif";g.fillStyle="#16181d";const sc=S.valeur==null?"–":String(S.valeur).replace(".",",");
+  g.fillText(sc,70,y+150);const w=g.measureText(sc).width;
+  g.font="700 50px system-ui,sans-serif";g.fillStyle="#6a6f7a";g.fillText("/10",80+w,y+150);
+  g.fillStyle=col;g.font="800 40px system-ui,sans-serif";g.fillText(S.label||"",80+w+110,y+140);
+  y+=220;
+  const notes=faits.filter(p=>p.note!=null),faux=notes.filter(p=>p.note<=4).length,vrais=notes.filter(p=>p.note>=7).length;
+  g.font="600 32px system-ui,sans-serif";g.fillStyle="#16181d";
+  g.fillText(`${faits.length} affirmations · ${faux} fausse${faux>1?"s":""} · ${vrais} vraie${vrais>1?"s":""}`,70,y);y+=50;
+  const tri=[...faits].sort((a,b)=>(a.note??11)-(b.note??11)).slice(0,5);
+  for(const p of tri){
+    const c2=C[noteCol(p.note)]||C.gris;g.fillStyle="#fff";g.beginPath();g.roundRect(60,y,960,120,24);g.fill();
+    g.fillStyle=c2;g.beginPath();g.roundRect(84,y+28,64,64,16);g.fill();
+    g.fillStyle="#fff";g.font="800 34px system-ui,sans-serif";g.textAlign="center";g.fillText(p.note==null?"?":p.note,116,y+72);g.textAlign="left";
+    lignes(p.titre_court||p.citation,172,y+52,820,40,"700 32px system-ui,sans-serif","#16181d",1);
+    lignes(p.note==null?"Invérifiable":(p.correction||p.verdict),172,y+94,820,36,"500 28px system-ui,sans-serif",c2,1);
+    y+=136;if(y>H-140)break}
+  g.font="500 26px system-ui,sans-serif";g.fillStyle="#6a6f7a";g.fillText("Sources officielles et détails : "+location.host+location.pathname,70,H-60);
+  c.toBlob(async b=>{const f=new File([b],"politiscan.png",{type:"image/png"});
+    try{if(navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f],title:"PolitiScan"});return}}catch(e){if(e.name==="AbortError")return}
+    const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download="politiscan.png";a.click();btn.textContent="Image téléchargée"},"image/png");
+}
 function render(d,id){
   show("fiche");
   const F=$("#fiche");
@@ -408,9 +441,11 @@ function render(d,id){
     <p class="small mute" style="margin:0">Un commentaire factuel et courtois, prêt à coller sous la vidéo. Tu peux le modifier avant de copier.</p>
     <textarea id="reptxt" rows="9" style="width:100%;font:15px/1.5 var(--body);padding:12px;border-radius:14px;border:1px solid var(--line);background:var(--bg);color:var(--ink)">${esc(rep)}</textarea>
     <button id="repcopy">Copier la réponse</button></div>`;
+  html+=`<button class="ghost" id="img" style="width:100%">Partager en image</button>`;
   html+=`<div class="tools"><button class="ghost" id="copy">Copier le résumé</button><a class="btn" href="/" style="text-align:center;text-decoration:none">Nouveau scan</a></div>`;
   if(safeUrl(m.lien))html+=`<p class="small mute" style="text-align:center">Une vidéo déjà analysée rouvre cette fiche sans refaire de calcul. <a href="/scan?refaire=1&code=${encodeURIComponent(code()||new URLSearchParams(location.search).get("code")||"")}&url=${encodeURIComponent(m.lien)}">Refaire l'analyse</a></p>`;
   F.innerHTML=html;
+  $("#img").onclick=()=>partagerImage(d,faits,$("#img"));
   document.querySelectorAll(".fixbtn").forEach(b=>b.onclick=()=>{const f=document.querySelector(`.fixform[data-i="${b.dataset.i}"]`);f.hidden=!f.hidden});
   document.querySelectorAll(".fixform").forEach(f=>f.onsubmit=async e=>{e.preventDefault();
     const btn=f.querySelector("button");btn.textContent="Enregistrement…";btn.disabled=true;
