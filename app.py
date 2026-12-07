@@ -465,6 +465,10 @@ Affirmations factuelles à juger, chacune avec ses PREUVES numérotées :
   [O..] = source officielle ; [G..] = synthèse d'une recherche Google avec ses sources ; [W..] = article ou page web
 - Un vote [V..] ne prouve une affirmation que s'il porte bien sur le même texte (sujet et date proches) ;
   sinon ignore-le.
+- ATTENTION aux votes séparés : voter POUR l'ensemble d'un rapport n'empêche pas d'avoir voté CONTRE ou de
+  s'être abstenu sur un paragraphe, un considérant ou un amendement précis. Une affirmation sur un vote
+  « partiel » ne se juge qu'avec le vote séparé correspondant (paragraphe, amendement) ; sans lui : Invérifiable,
+  jamais Faux. Le vote final sur l'ensemble ne contredit pas une affirmation sur un paragraphe.
 {items}
 
 Règles :
@@ -571,9 +575,12 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                        "type": "correction" if h.get("origine") == "correction" else "memoire",
                        "texte": f"Déjà vérifié le {h['date']} : « {h['affirmation']} » → {h['verdict']} ({h['note']}/10). "
                                 f"{h.get('preuve') or ' '.join(h['explication'])}"})
-        forte = any(h.get("origine") == "correction" for h in hits) or any(h.get("preuve") for h in hits)
+        vote = p.get("vote") if isinstance(p.get("vote"), dict) else {}
+        # un vote se revérifie toujours sur les données officielles (la mémoire peut confondre vote final et vote séparé)
+        parle_vote = str(vote.get("parlement", "")).startswith(("europ", "nation"))
+        forte = any(h.get("origine") == "correction" for h in hits) or (
+            any(h.get("preuve") for h in hits) and not parle_vote)
         if not forte:
-            vote = p.get("vote") if isinstance(p.get("vote"), dict) else {}
             try:  # base officielle : scrutins de l'Assemblée et discours publics
                 pr += base.preuves(p.get("citation", ""), p.get("requete", ""), noms, vote=vote)
             except Exception as e:
@@ -963,8 +970,12 @@ def page_memoire(code: str = "", personne: str = ""):
 
 
 @app.get("/api/diag_pe")
-def diag_pe(code: str = "", date: str = "2026-09-16", ref: str = "A10-0200/2026", refresh: int = 0):
+def diag_pe(code: str = "", date: str = "2026-09-16", ref: str = "A10-0200/2026", refresh: int = 0,
+            cit: str = "", sujet: str = "gender inequalities in health", personnes: str = "Jordan Bardella,Manon Aubry"):
     check_code(code)
+    if cit:
+        r = sources.votes_europeens(sujet, [x.strip() for x in personnes.split(",") if x.strip()], date, citation=cit)
+        return JSONResponse({"preuves": r, "erreurs": sources.ERRORS[-8:]}, media_type="application/json; charset=utf-8")
     sources.ERRORS.clear()
     votes = sources.releve_seance(date)
     du_rapport = [v for v in votes if ref in v["libelle"]]
