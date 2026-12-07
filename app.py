@@ -397,9 +397,9 @@ def transcribe(video: Path, jid: str) -> str:
     if r_ff.returncode != 0 or not audio.exists() or audio.stat().st_size < 1000:
         err = (r_ff.stderr or "").lower()
         if "does not contain any stream" in err or "matches no streams" in err or r_ff.returncode == 0:
-            raise RuntimeError("BLOQUE:Cette publication n'a pas de son (photo, diaporama ou vidéo muette). "
+            raise RuntimeError("Cette publication n'a pas de son (photo, diaporama ou vidéo muette). "
                                "Envoie un reel avec de la parole.")
-        raise RuntimeError("BLOQUE:La vidéo téléchargée est illisible (Instagram a peut-être renvoyé un fichier "
+        raise RuntimeError("La vidéo téléchargée est illisible (Instagram a peut-être renvoyé un fichier "
                            "incomplet). Réessaie dans une minute.")
     errors = []
     if GROQ_KEY:
