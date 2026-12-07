@@ -592,6 +592,20 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     faits_idx = [i for i, p in enumerate(phrases) if p.get("type") == "fait"]
     fini = [0]
 
+    # le texte européen dont parle la vidéo : chaque affirmation sera cherchée dans ses votes séparés
+    rapport = None
+    votes_ue = [p.get("vote") for p in phrases if isinstance(p.get("vote"), dict)
+                and str(p["vote"].get("parlement", "")).startswith("europ")]
+    if votes_ue or sources.EUROPE.search(transcript[:3000]):
+        try:
+            dates = [v.get("date") for v in votes_ue if v.get("date")]
+            noms_v = list({n for p in phrases for n in (p.get("personnes") or [])})[:4]
+            rapport = sources.rapport_principal([v.get("sujet_en", "") for v in votes_ue],
+                                                max(set(dates), key=dates.count) if dates else "", noms_v)
+            log(jid, f"texte européen principal : {(rapport or {}).get('reference')} du {(rapport or {}).get('date')}")
+        except Exception as e:
+            log(jid, "rapport principal : " + str(e)[:200])
+
     def collecte(i):
         p = phrases[i]
         _maj_phrase(jid, i, etat="recherche")
@@ -621,7 +635,9 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                 pr += officiel.preuves(p.get("citation", ""), p.get("requete", ""), noms, vote=vote)
             except Exception as e:
                 log(jid, "base : " + str(e)[:200])
-            pr += sources.preuves(p.get("citation", ""), p.get("requete", ""), noms, vote=vote)
+            ue = rapport if (rapport and (str(vote.get("parlement", "")).startswith("europ")
+                                          or re.search(r"vot|abst|contre|pour", p.get("citation", ""), re.I))) else None
+            pr += sources.preuves(p.get("citation", ""), p.get("requete", ""), noms, vote=vote, rapport=ue)
             # pas de vote, fact-check ni source officielle : recherche Google (quota gratuit mensuel)
             if not any(x["type"] in ("vote", "factcheck", "officiel") for x in pr):
                 pr = sources.recherche_google(p.get("citation", ""), noms, compteur=memoire.compter) + pr

@@ -356,7 +356,8 @@ def membres(vote_id) -> list:
     return _cache(("membres", vote_id), charger)
 
 
-def votes_europeens(sujet_en: str, personnes: list, date: str = "", n: int = 5, citation: str = "") -> list:
+def votes_europeens(sujet_en: str, personnes: list, date: str = "", n: int = 5, citation: str = "",
+                    rapport: dict | None = None) -> list:
     """Votes nominatifs du Parlement européen (HowTheyVote.eu) correspondant au sujet et à la date annoncés."""
     if not sujet_en and not date:
         return []
@@ -399,8 +400,11 @@ def votes_europeens(sujet_en: str, personnes: list, date: str = "", n: int = 5, 
     with ThreadPoolExecutor(max_workers=4) as ex:
         res = [r for r in ex.map(lambda vid: _texte_vote(vid, personnes), choisis) if r]
     # votes paragraphe par paragraphe du meilleur rapport trouvé (relevé officiel de la séance)
-    if res and citation and res[0].get("reference") and res[0].get("date"):
-        mbs = membres(res[0]["vid"])
+    ref0 = rapport if (rapport and rapport.get("reference")) else (res[0] if res else None)
+    if rapport and rapport.get("reference") and not any(r.get("vid") == rapport.get("vid") for r in res):
+        res = [rapport] + res
+    if ref0 and citation and ref0.get("reference") and ref0.get("date"):
+        mbs = membres(ref0["vid"])
         noms = {norm(p).split()[-1] for p in personnes if p and len(p.split()) >= 2}
         partis_cites = {norm(p) for p in personnes if p and len(p.split()) == 1}
         cibles = {m["id"]: m["nom"] for m in mbs if m["last"] in noms}
@@ -408,8 +412,20 @@ def votes_europeens(sujet_en: str, personnes: list, date: str = "", n: int = 5, 
         for m in mbs:
             if partis_cites & {norm(m["parti"]), m["parti_long"]} or (m["id"] in cibles and m["parti"]):
                 partis.setdefault(m["parti"] or "?", set()).add(m["id"])
-        res = votes_paragraphes(res[0]["reference"], res[0]["date"], citation, cibles, partis) + res[:2]
+        res = votes_paragraphes(ref0["reference"], ref0["date"], citation, cibles, partis) + res[:2]
     return res
+
+
+def rapport_principal(sujets: list, date: str, personnes: list) -> dict | None:
+    """Le texte européen dont parle toute la vidéo (pour chercher chaque affirmation dans ses votes séparés)."""
+    sujets = [x for x in sujets if x]
+    if not sujets and not date:
+        return None
+    res = votes_europeens(" ".join(sujets)[:200], personnes, date, n=3)
+    for r in res:
+        if r.get("reference") and r.get("date"):
+            return r
+    return None
 
 
 # ---------------------------------------------------------------- 3. recherche web (URLs directes)
@@ -498,15 +514,17 @@ def passages(texte: str, cible: set, n: int = 2, taille: int = 420) -> list:
     return [f for s, f in notes[:n] if s >= 2]
 
 
-def preuves(citation: str, requete: str, personnes: list, max_pages: int = 3, vote: dict | None = None) -> list:
+def preuves(citation: str, requete: str, personnes: list, max_pages: int = 3, vote: dict | None = None,
+            rapport: dict | None = None) -> list:
     """Retourne une liste de preuves : {titre, url, type, texte}, les plus fiables d'abord."""
     cible = mots(citation + " " + requete + " " + " ".join(personnes))
     out = []
     out += factchecks(citation)
     vote = vote or {}
-    if str(vote.get("parlement", "")).startswith("europ") or (EUROPE.search(citation + " " + requete) and vote.get("sujet_en")):
-        out += votes_europeens(vote.get("sujet_en") or "", personnes, vote.get("date") or "",
-                               citation=citation + " " + requete)
+    if rapport or str(vote.get("parlement", "")).startswith("europ") or (
+            EUROPE.search(citation + " " + requete) and vote.get("sujet_en")):
+        out += votes_europeens(vote.get("sujet_en") or "", personnes, vote.get("date") or (rapport or {}).get("date", ""),
+                               citation=citation + " " + requete, rapport=rapport)
 
     cands = recherche(requete or citation, n=6, officiel=True) + recherche(requete or citation, n=6)
     vus, uniques = set(), []
@@ -545,7 +563,7 @@ def preuve_trouvee(citation: str, textes: list) -> bool:
 
 # ---------------------------------------------------------------- 5. recherche Google via Gemini (quota gratuit mensuel)
 GOOGLE_KEY = (os.environ.get("GOOGLE_SEARCH_KEY") or "").strip()  # clé d'un projet avec facturation, séparé
-GOOGLE_MODEL = os.environ.get("GEMINI_SEARCH_MODEL", "gemini-flash-latest").strip()
+GOOGLE_MODEL = os.environ.get("GEMINI_SEARCH_MODEL", "gemini-2.5-flash").strip()
 GOOGLE_MAX_MOIS = int(os.environ.get("GOOGLE_SEARCH_MAX_MOIS", "4500"))
 _GOOGLE_OFF = {"jusqu_a": 0.0}
 
