@@ -997,6 +997,8 @@ def api_base(code: str = "", sync: int = 0, q: str = "", personnes: str = ""):
     r = base.etat()
     if q:
         r["test"] = base.scrutins(q, [x.strip() for x in personnes.split(",") if x.strip()])
+        r["discours"] = base.discours_theme(q)
+        r["erreurs"] = base.ETAT["erreurs"][-10:] + sources.ERRORS[-5:]
     return r
 
 

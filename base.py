@@ -70,12 +70,15 @@ def _sync_acteurs():
     """Noms des députés (PA…) et noms des groupes politiques (PO…)."""
     acteurs = json.loads(_kv("an_acteurs") or "{}")
     groupes = json.loads(_kv("an_groupes") or "{}")
-    for leg in LEGISLATURES:
-        url = f"{AN.format(leg=leg)}/amo/deputes_actifs_mandats_actifs_organes/AMO10_deputes_actifs_mandats_actifs_organes.json.zip"
+    urls = [f"{AN.format(leg=max(LEGISLATURES))}/amo/tous_acteurs_mandats_organes_xi_legislature/"
+            "AMO30_tous_acteurs_tous_mandats_tous_organes_historique.json.zip"]
+    urls += [f"{AN.format(leg=leg)}/amo/deputes_actifs_mandats_actifs_organes/AMO10_deputes_actifs_mandats_actifs_organes.json.zip"
+             for leg in LEGISLATURES]
+    for url in urls:
         try:
             z = _telecharger(url)
         except Exception as e:
-            ETAT["erreurs"].append(f"députés {leg} : {str(e)[:150]}")
+            ETAT["erreurs"].append(f"députés {url.rsplit('/', 1)[-1]} : {str(e)[:150]}")
             continue
         for nom in z.namelist():
             if not nom.endswith(".json"):
@@ -202,8 +205,13 @@ def lancer_sync(force: bool = False):
 
 
 # ---------------------------------------------------------------- recherche
+def _racine(w: str) -> str:
+    w = w[:-1] if len(w) > 4 and w[-1] in "sx" else w
+    return w[:8]
+
+
 def _racines(t: str) -> set:
-    return {w[:6] for w in memoire.mots(t) if not w.isdigit()}
+    return {_racine(w) for w in memoire.mots(t) if not w.isdigit()}
 
 
 def _index():
@@ -308,10 +316,31 @@ def theme(texte: str, n: int = 6) -> list:
     return out
 
 
+def _vie_publique(texte: str, n: int = 8) -> list:
+    """Moteur de recherche de vie-publique.fr (discours publics), puis Bing en secours."""
+    out = []
+    try:
+        r = httpx.get("https://www.vie-publique.fr/discours", params={"search_api_fulltext": texte}, timeout=15,
+                      follow_redirects=True, headers={"User-Agent": sources.UA, "Accept-Language": "fr-FR"})
+        if r.status_code == 200:
+            vus = set()
+            for href, inner in re.findall(r'<a[^>]+href="(/discours/\d+[^"#?]*)"[^>]*>(.*?)</a>', r.text, re.S):
+                titre = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", inner)).strip()
+                if href in vus or len(titre) < 15:
+                    continue
+                vus.add(href)
+                out.append({"titre": titre[:220], "url": "https://www.vie-publique.fr" + href, "extrait": ""})
+        else:
+            ETAT["erreurs"].append(f"vie-publique HTTP {r.status_code}")
+    except Exception as e:
+        ETAT["erreurs"].append("vie-publique : " + str(e)[:120])
+    if not out:
+        out = [c for c in sources.recherche(f"vie-publique.fr discours {texte}", n=10) if "/discours/" in c["url"]]
+    return out[:n]
+
+
 def discours_theme(texte: str, n: int = 6) -> list:
-    res = sources.recherche(f"site:vie-publique.fr discours {texte}", n=10)
-    return [{"titre": c["titre"], "url": c["url"], "extrait": c["extrait"][:300]}
-            for c in res if "/discours/" in c["url"]][:n]
+    return [{"titre": c["titre"], "url": c["url"], "extrait": c.get("extrait", "")[:300]} for c in _vie_publique(texte, n)]
 
 
 def _formater(ix, notes, personnes, n):
@@ -345,9 +374,8 @@ def discours(citation: str, requete: str, personnes: list) -> list:
     cible = sources.mots(citation + " " + requete)
     out = []
     for p in personnes[:2]:
-        res = sources.recherche(f'site:vie-publique.fr discours "{p}" {requete or citation[:120]}', n=6)
-        res = [c for c in res if "/discours/" in c["url"]
-               and memoire.cle(p).split("-")[-1] in memoire.cle(c["titre"] + " " + c["extrait"])]
+        res = _vie_publique(f"{p} {requete or citation[:120]}", n=8)
+        res = [c for c in res if memoire.cle(p).split("-")[-1] in memoire.cle(c["titre"] + " " + c.get("extrait", ""))]
         for c in res[:1]:
             t = sources.lire_page(c["url"])
             ps = sources.passages(t, cible | sources.mots(p)) if t else []
