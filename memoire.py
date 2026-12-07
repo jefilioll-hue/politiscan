@@ -214,6 +214,16 @@ def scan(sid: str):
     return json.loads(r[0][0]) if r else None
 
 
+def purger_historique(garder: int = 1) -> int:
+    """Supprime les scans de l'historique sauf les `garder` plus récents (les faits en mémoire sont conservés)."""
+    _ensure()
+    rows = _exec("SELECT id FROM scans ORDER BY cree DESC", fetch=True) or []
+    anciens = [r[0] for r in rows[garder:]]
+    for sid in anciens:
+        _exec("DELETE FROM scans WHERE id = ?", (sid,))
+    return len(anciens)
+
+
 def historique(limite: int = 100) -> list:
     _ensure()
     rows = _exec("SELECT id, cree, titre, orateur, lien, score, label, couleur, bord FROM scans "

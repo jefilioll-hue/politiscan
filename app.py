@@ -624,6 +624,13 @@ Réponds uniquement en JSON :
 "candidats_2027": [{{"nom": "...", "parti": "...", "position": "Pour|Contre|Autre idée", "resume": "..."}}]}}"""
 
 
+def court_detail(x) -> str:
+    e = x.get("explication")
+    t = (e[0] if isinstance(e, list) and e else str(e or "")).strip()
+    t = re.sub(r"\s+", " ", t)
+    return (t[:95].rsplit(" ", 1)[0] + "…") if len(t) > 95 else t
+
+
 def _maj_phrase(jid, i, **kw):
     with LOCK:
         ph = JOBS.get(jid, {}).get("partiel", {}).get("phrases", [])
@@ -721,7 +728,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
 
     def collecte(i):
         p = phrases[i]
-        _maj_phrase(jid, i, etat="recherche")
+        _maj_phrase(jid, i, etat="recherche", detail="Recherche dans la mémoire de l'appli…")
         noms = p["personnes"] + ([orateur] if "identifi" not in orateur.lower() else [])
         hits = []
         try:
@@ -743,18 +750,23 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             pr = [x for x in pr if x["type"] == "correction"]
         forte = any(h.get("origine") == "correction" for h in hits) or (
             any(h.get("preuve") for h in hits) and not parle_vote)
+        if forte:
+            _maj_phrase(jid, i, detail="Déjà vérifié : on réutilise la mémoire (sans Google)")
         if not forte:
+            _maj_phrase(jid, i, detail=("Déjà vu en mémoire, " if hits else "") + "recherche dans les données officielles…")
             try:  # base officielle : scrutins de l'Assemblée et discours publics
                 pr += officiel.preuves(p.get("citation", ""), p.get("requete", ""), noms, vote=vote)
             except Exception as e:
                 log(jid, "base : " + str(e)[:200])
             ue = rapport if (rapport and (str(vote.get("parlement", "")).startswith("europ")
                                           or re.search(r"vot|abst|contre|pour", p.get("citation", ""), re.I))) else None
+            _maj_phrase(jid, i, detail="Fact-checks et pages web (AFP, Décodeurs…)")
             pr += sources.preuves(p.get("citation", ""), p.get("requete", ""), noms, vote=vote, rapport=ue)
             # pas de vote, fact-check ni source officielle : recherche Google (quota gratuit mensuel)
             # (sauf fact-check publié : les scrutins trouvés par mots-clés ne suffisent pas toujours)
             if not any(x["type"] == "factcheck" for x in pr):
-                pr = sources.recherche_google(p.get("citation", ""), noms, compteur=memoire.compter) + pr
+                _maj_phrase(jid, i, detail="Recherche Google en cours…")
+                pr = pr + sources.recherche_google(p.get("citation", ""), noms, compteur=memoire.compter)
         tv = [x["titre"][:70] for x in pr if x["type"] == "vote"][:4]
         if vote or tv:
             log(jid, f"fait {i} vote={vote} -> {tv}")
@@ -762,10 +774,12 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             fini[0] += 1
             JOBS.get(jid, {})["progress"] = 40 + int(35 * fini[0] / max(1, len(faits_idx)))
         if hits:
-            _maj_phrase(jid, i, etat="memoire", verdict=hits[0]["verdict"], note=hits[0]["note"])
+            _maj_phrase(jid, i, etat="memoire", verdict=hits[0]["verdict"], note=hits[0]["note"],
+                        detail=f"{len(pr)} source(s) dont la mémoire : en attente du verdict")
         else:
             nb_off = sum(1 for x in pr if x["type"] in ("officiel", "factcheck", "vote"))
             _maj_phrase(jid, i, etat="sources", sources=len(pr), officielles=nb_off,
+                        detail=f"{len(pr)} source(s) trouvée(s)" + (f" dont {nb_off} officielle(s)" if nb_off else "") + " : en attente du verdict",
                         factcheck=next((x["texte"].split("Verdict du fact-checkeur : ")[-1].split(".")[0]
                                         for x in pr if x["type"] == "factcheck"), None))
         return i, pr, len(hits)
@@ -800,6 +814,8 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     paquets = [faits_idx[k:k + 3] for k in range(0, len(faits_idx), 3)]
     def juger(paquets):
         for n, paquet in enumerate(paquets):
+            for i_ in paquet:
+                _maj_phrase(jid, i_, etat="analyse", detail="Lecture des preuves et notation…")
             try:
                 v = llm_json(PROMPT_FAITS.format(today=time.strftime("%d/%m/%Y"), meta=meta_txt,
                                                  transcript=transcript[:2500],
@@ -815,10 +831,12 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                         verdicts[i] = x
                         vb = str(x.get("verdict") or "")
                         if vb.lower().startswith("invérifiable"):
-                            _maj_phrase(jid, i, etat="verdict", verdict="Invérifiable", note=None)
+                            _maj_phrase(jid, i, etat="verdict", verdict="Invérifiable", note=None,
+                                        detail="Aucune preuve suffisante trouvée")
                         else:
                             _maj_phrase(jid, i, etat="verdict", verdict=libelle(vb),
-                                        note=calibrer(vb, as_int(x.get("note"))))
+                                        note=calibrer(vb, as_int(x.get("note"))),
+                                        detail=court_detail(x))
                 log(jid, f"paquet {n + 1}/{len(paquets)} : {len(recus)} verdicts reçus pour {len(paquet)} faits")
             except Exception as e:
                 log(jid, "verdict paquet échoué : " + str(e)[:300])
@@ -1230,6 +1248,13 @@ def _demarrage():
             officiel._kv("nettoyage_196156", "1")
     except Exception as e:
         print("nettoyage :", e, flush=True)
+    try:  # purge unique de l'historique (07/12/2026) : on garde la dernière vidéo, la mémoire des faits reste
+        if not officiel._kv("purge_histo_20261207"):
+            n = memoire.purger_historique(1)
+            officiel._kv("purge_histo_20261207", "1")
+            print(f"historique purgé : {n} scan(s) supprimés", flush=True)
+    except Exception as e:
+        print("purge historique :", e, flush=True)
     officiel.lancer_sync()  # met à jour la base de scrutins (au plus une fois par jour)
 
 

@@ -125,7 +125,12 @@ label{font-weight:600;display:block;margin-bottom:6px}
 @keyframes pu{50%{transform:scale(1.15)}}
 .tip{background:var(--soft);border-radius:14px;padding:12px 14px;font-size:15px}
 .live{display:grid;gap:6px}
-.live .row{display:flex;justify-content:space-between;gap:10px;align-items:center;border-top:1px solid var(--line);padding:8px 0;font-size:15px}
+.live .row{display:grid;grid-template-columns:minmax(0,1fr) 128px;gap:10px;align-items:center;border-top:1px solid var(--line);padding:8px 0;font-size:15px;height:76px;box-sizing:border-box;overflow:hidden}
+.live .row .tt{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.25;font-weight:600}
+.live .row .dd{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px;color:var(--mute);margin-top:3px;height:16px}
+.live .row .rr{display:flex;justify-content:flex-end;align-items:center;white-space:nowrap}
+.live .row .rr .chip{white-space:nowrap}
+#tip{min-height:66px}
 .chip{font-size:13px;font-weight:700;padding:3px 9px;border-radius:99px;white-space:nowrap}
 .dots::after{content:"";animation:dt 1.4s steps(4) infinite}@keyframes dt{0%{content:""}25%{content:"."}50%{content:".."}75%{content:"..."}}
 </style>
@@ -227,6 +232,8 @@ async function home(){
     $("#codebox").hidden=ok;$("#codeok").hidden=!ok;
     $("#codechg").onclick=e=>{e.preventDefault();$("#codebox").hidden=false;$("#codeok").hidden=true;$("#code").focus()};
   }
+  try{const last=store.get("dernier_scan");if(last){const jr=await fetch("/api/job/"+encodeURIComponent(last)).then(r=>r.json());
+    if(jr&&(jr.status==="running"||jr.status==="queued")&&!$("#reprise")){const a=document.createElement("a");a.id="reprise";a.href="/f/"+last;a.className="btn";a.style.cssText="display:block;text-align:center;text-decoration:none;margin-bottom:12px";a.textContent="⏳ Analyse en cours : reprendre";$("#go").parentNode.insertBefore(a,$("#go"))}}}catch(e){}
   $("#memlink").onclick=e=>{e.preventDefault();location.href="/memoire?code="+encodeURIComponent($("#code").value||store.get("code")||"")};
   const p=new URLSearchParams(location.search).get("url");if(p)$("#url").value=p;
   $("#go").onclick=async()=>{
@@ -262,8 +269,17 @@ const ASTUCES=["On sépare les faits (vérifiables) des opinions (débat) : seul
 "La note globale est la moyenne des faits vérifiables. Une phrase « Invérifiable » ne compte pas.",
 "Barème : Vrai 9-10 · Plutôt vrai 7-8 · Approximatif 5-6 · Trompeur 3-4 · Faux 0.",
 "Les notes portent sur des phrases, jamais sur la personne.",
-"Astuce : ouvre toujours la source d'un fait « Faux » avant de le partager."];
-let shown=0,target=0,tipI=0;
+"Astuce : ouvre toujours la source d'un fait « Faux » avant de le partager.",
+"💡 Le saviez-vous ? « Gauche » et « droite » viennent de 1789 : à l'Assemblée constituante, les partisans du veto royal se plaçaient à droite du président.",
+"💡 Le saviez-vous ? L'Assemblée nationale compte 577 députés : la majorité absolue est à 289.",
+"💡 Le saviez-vous ? Le Sénat compte 348 sénateurs, élus au suffrage indirect et renouvelés par moitié tous les trois ans.",
+"💡 Le saviez-vous ? La France envoie 81 eurodéputés au Parlement européen, qui en compte 720.",
+"💡 Le saviez-vous ? Les Françaises votent pour la première fois en 1945, après l'ordonnance du 21 avril 1944.",
+"💡 Le saviez-vous ? Le 49.3 permet d'adopter un texte sans vote, sauf si une motion de censure est adoptée.",
+"💡 Le saviez-vous ? Le mandat présidentiel est de 5 ans depuis le référendum de 2000, appliqué dès 2002.",
+"💡 Le saviez-vous ? Voter pour l'ensemble d'un texte n'empêche pas d'avoir voté contre un article ou un amendement précis.",
+"💡 Le saviez-vous ? Chaque vote public d'un député à l'Assemblée est nominatif et consultable par tous."];
+let shown=0,target=0,tipI=Math.floor(Math.random()*9);
 function anim(){ // la barre avance doucement entre deux étapes, sans jamais dépasser la suivante
   const next=(ETAPES.find(e=>e[0]>target)||[99])[0];
   if(shown<target)shown=Math.min(target,shown+2);else if(shown<next-2)shown+=0.15;
@@ -279,30 +295,32 @@ function renderWait(j){
   if(P.phrases&&P.phrases.length){
     $("#livebox").hidden=false;$("#livetitre").textContent=P.titre?"« "+P.titre+" »":"";
     $("#liveorateur").textContent=(P.orateur||"")+" · "+P.phrases.filter(p=>p.type==="fait").length+" faits à vérifier";
-    $("#live").innerHTML=P.phrases.map(p=>{let r;
-      if(p.type==="hors_note"||p.etat==="ignoree")r=`<span class="chip c-gris">hors note</span>`;
-      else if(p.type==="opinion")r=`<span class="chip c-gris">opinion</span>`;
+    $("#live").innerHTML=P.phrases.map(p=>{let r,d=p.detail||"";
+      if(p.type==="hors_note"||p.etat==="ignoree"){r=`<span class="chip c-gris">hors note</span>`;d="Pas un fait vérifiable"}
+      else if(p.type==="opinion"){r=`<span class="chip c-gris">opinion</span>`;d="Opinion : débattue, non notée"}
       else if(p.etat==="verdict")r=verdictChip(p.verdict,p.note);
-      else if(p.etat==="sources"||p.etat==="memoire"||p.etat==="recherche")r=`<span class="small mute dots">vérification</span>`;
-      else r=`<span class="small mute">en attente</span>`;
-      return`<div class="row"><span>${esc(p.titre)}</span>${r}</div>`}).join("");
+      else if(p.etat==="analyse"||p.etat==="sources"||p.etat==="memoire"||p.etat==="recherche")r=`<span class="small mute dots">vérification</span>`;
+      else{r=`<span class="small mute">en attente</span>`;d=d||"File d'attente"}
+      return`<div class="row"><div style="min-width:0"><span class="tt">${esc(p.titre)}</span><span class="dd">${esc(d)}</span></div><span class="rr">${r}</span></div>`}).join("");
   }
 }
 async function poll(id){
   show("wait");shown=0;target=0;
-  $("#tip").textContent=ASTUCES[0];
-  const ta=setInterval(anim,250),tt=setInterval(()=>{tipI=(tipI+1)%ASTUCES.length;$("#tip").textContent=ASTUCES[tipI]},6000);
+  $("#tip").textContent=ASTUCES[tipI];
+  const ta=setInterval(anim,250),tt=setInterval(()=>{tipI=(tipI+1)%ASTUCES.length;$("#tip").textContent=ASTUCES[tipI]},7000);
   try{await pollLoop(id)}finally{clearInterval(ta);clearInterval(tt)}
 }
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)window._wake&&window._wake()});
 async function pollLoop(id){
+  store.set("dernier_scan",id);
   for(;;){
     const r=await fetch("/api/job/"+encodeURIComponent(id)).catch(()=>null);
     const j=r?await r.json().catch(()=>null):null;
     if(!j||j.status==="missing"){$("#errmsg").textContent="Ce scan n'existe plus (le serveur a redémarré). Relance-le.";show("err");return}
     if(j.status==="error"){$("#errmsg").textContent=j.error;$("#errdetail").textContent=j.detail||"";$("#errblock").hidden=!j.blocked;show("err");return}
-    if(j.status==="done"){render(j.result,id);return}
+    if(j.status==="done"){if(document.hidden)document.title="✓ Fiche prête · PolitiScan";render(j.result,id);return}
     renderWait(j);
-    await new Promise(r=>setTimeout(r,1500));
+    await new Promise(r=>{const t=setTimeout(r,1500);window._wake=()=>{clearTimeout(t);r()}});
   }
 }
 
