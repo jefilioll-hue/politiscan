@@ -313,27 +313,73 @@ def transcribe(video: Path, jid: str) -> str:
 
 
 SEARCH_ERRORS: list = []
+STOP = set("le la les un une des du de d l et ou en au aux a à pour par sur dans que qui quoi est sont "
+           "ce cette ces son sa ses leur leurs plus moins pas ne avec sans the of and to in".split())
+
+
+def _words(t: str) -> set:
+    return {w for w in re.findall(r"[a-zà-ÿ0-9]{3,}", (t or "").lower()) if w not in STOP}
+
+
+def _relevant(query: str, r: dict) -> bool:
+    q = _words(query)
+    if not q:
+        return True
+    hit = q & _words(r.get("titre", "") + " " + r.get("extrait", ""))
+    return len(hit) >= min(2, len(q))
+
+
+def search_gnews(query: str, n: int) -> list:
+    import xml.etree.ElementTree as ET
+    r = httpx.get("https://news.google.com/rss/search", timeout=20, follow_redirects=True,
+                  headers={"User-Agent": UA},
+                  params={"q": query, "hl": "fr", "gl": "FR", "ceid": "FR:fr"})
+    r.raise_for_status()
+    out = []
+    for it in ET.fromstring(r.content).iter("item"):
+        title = it.findtext("title") or ""
+        src = it.findtext("source") or ""
+        date = (it.findtext("pubDate") or "")[5:16]
+        link = it.findtext("link") or ""
+        if link.startswith("https://"):
+            out.append({"titre": f"{title} ({date})" if date else title, "url": link,
+                        "extrait": f"{src}, {date}"})
+        if len(out) >= n:
+            break
+    return out
+
+
+def search_ddg(query: str, n: int) -> list:
+    from ddgs import DDGS
+    out = []
+    for r in DDGS().text(query, region="fr-fr", max_results=n * 2, backend="duckduckgo,brave") or []:
+        if r.get("href", "").startswith("https://"):
+            out.append({"titre": r.get("title", ""), "url": r["href"], "extrait": (r.get("body") or "")[:260]})
+    return out
+
+
+def search_wiki(query: str, n: int) -> list:
+    r = httpx.get("https://fr.wikipedia.org/w/api.php", timeout=20, headers={"User-Agent": "PolitiScan/1.0"},
+                  params={"action": "query", "list": "search", "srsearch": query, "format": "json", "srlimit": n})
+    return [{"titre": "Wikipédia : " + x["title"],
+             "url": "https://fr.wikipedia.org/wiki/" + x["title"].replace(" ", "_"),
+             "extrait": re.sub(r"<[^>]+>", "", x.get("snippet", ""))[:260]}
+            for x in r.json().get("query", {}).get("search", [])]
 
 
 def web_search(query: str, n: int = 4) -> list:
-    out = []
-    try:
-        from ddgs import DDGS
-        for r in DDGS().text(query, region="fr-fr", max_results=n, backend="auto") or []:
-            if r.get("href", "").startswith("https://"):
-                out.append({"titre": r.get("title", ""), "url": r["href"], "extrait": (r.get("body") or "")[:260]})
-    except Exception as e:
-        SEARCH_ERRORS.append("ddgs : " + str(e)[:150])
-    if len(out) < 2:  # secours : Wikipédia
+    out, seen = [], set()
+    for name, fn in (("gnews", search_gnews), ("ddg", search_ddg), ("wiki", search_wiki)):
+        if len(out) >= n:
+            break
         try:
-            r = httpx.get("https://fr.wikipedia.org/w/api.php", timeout=20, headers={"User-Agent": "PolitiScan/1.0"},
-                          params={"action": "query", "list": "search", "srsearch": query, "format": "json", "srlimit": 3})
-            for s in r.json().get("query", {}).get("search", []):
-                out.append({"titre": "Wikipédia : " + s["title"],
-                            "url": "https://fr.wikipedia.org/wiki/" + s["title"].replace(" ", "_"),
-                            "extrait": re.sub(r"<[^>]+>", "", s.get("snippet", ""))[:260]})
+            for r in fn(query, n):
+                if r["url"] in seen or not _relevant(query, r):
+                    continue
+                seen.add(r["url"])
+                out.append(r)
         except Exception as e:
-            SEARCH_ERRORS.append("wikipedia : " + str(e)[:150])
+            SEARCH_ERRORS.append(f"{name} : {str(e)[:150]}")
     return out[:n]
 
 
@@ -592,7 +638,8 @@ def diag(code: str = "", q: str = "sondage présidentielle 2022 Mélenchon résu
     check_code(code)
     SEARCH_ERRORS.clear()
     res = web_search(q)
-    return {"resultats": res, "erreurs": list(SEARCH_ERRORS), "groq": bool(GROQ_KEY), "gemini": bool(GEMINI_KEY)}
+    return JSONResponse({"resultats": res, "erreurs": list(SEARCH_ERRORS), "groq": bool(GROQ_KEY),
+                         "gemini": bool(GEMINI_KEY)}, media_type="application/json; charset=utf-8")
 
 
 @app.get("/healthz")
