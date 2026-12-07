@@ -546,6 +546,7 @@ Règles :
 - Une correction humaine [C..] ou un fact-check [F..] sur la même affirmation l'emporte.
 - Une phrase imprécise mais globalement juste n'est pas fausse : note-la Approximatif ou Globalement exact.
 - Tu notes l'exactitude des phrases, jamais la personne.
+- Dans "explication", ne cite jamais les codes (M1, G6, V3…) : écris « la source », « le vote officiel », etc.
 - "pourquoi" : si l'affirmation reproche un vote ou une action à une personne ou un parti, la raison que CETTE
   personne ou ce parti a donnée publiquement (ex : « Le RN dit que la hausse du SMIC pèserait sur les petites
   entreprises »), en 1 à 2 phrases, avec qui l'a dit, UNIQUEMENT si une preuve la rapporte. Sinon vide.
@@ -831,7 +832,11 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         if not ok and not verdict.lower().startswith("invérifiable"):
             # verdict sans preuve recopiée d'une source : on ne le présente pas comme établi
             p["sans_preuve"] = True
-        p.update(note=note, verdict=verdict, explication=strs(x.get("explication")),
+        def sans_codes(t):  # les codes internes (G6, V12…) ne veulent rien dire pour l'utilisateur
+            t = re.sub(r"\s*[\[(]\s*[MCFVOGWP]\d+(?:\s*,\s*[MCFVOGWP]\d+)*\s*[\])]", "", t)
+            t = re.sub(r"\b(?:la |les )?preuves? [MCFVOGWP]\d+\b", "la source", t, flags=re.I)
+            return re.sub(r"\b[MCFVOGWP]\d+\b", "la source", t)
+        p.update(note=note, verdict=verdict, explication=[sans_codes(e) for e in strs(x.get("explication"))],
                  correction=str(x.get("correction") or "").strip()[:140],
                  pourquoi=str(x.get("pourquoi") or "").strip()[:400],
                  preuve=preuve if ok else "", preuve_source=(src([code]) or [None])[0] if ok else None,
