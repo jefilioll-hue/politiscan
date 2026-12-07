@@ -267,7 +267,8 @@ def scrutins(texte: str, personnes: list, date: str = "", n: int = 2) -> list:
     cles_personnes = {memoire.cle(p): p for p in personnes if p}
     ids_personnes = {uid[2:]: nom for uid, nom in acteurs.items() if memoire.cle(nom) in cles_personnes}
     out = []
-    for score, r in notes[:n]:
+    haut = notes[0][0]
+    for score, r in [x for x in notes[:n] if x[0] >= 0.7 * haut]:  # on écarte les résultats nettement moins proches
         uid, leg, numero, date_s, titre, sort, pour, contre, abst = r
         detail = memoire._exec("SELECT groupes, nominatif FROM scrutins_an WHERE uid = ?", (uid,), fetch=True)
         groupes_txt, perso = [], []
