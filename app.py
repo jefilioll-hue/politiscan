@@ -101,7 +101,6 @@ def download(url: str, workdir: Path) -> tuple[Path, dict]:
         "quiet": True,
         "noplaylist": True,
         "socket_timeout": 30,
-        "match_filter": yt_dlp.utils.match_filter_func(f"duration < {MAX_SECONDS + 1} | !duration"),
     }
     cookies = os.environ.get("INSTAGRAM_COOKIES", "").strip()
     if cookies:
@@ -110,9 +109,11 @@ def download(url: str, workdir: Path) -> tuple[Path, dict]:
         opts["cookiefile"] = str(cpath)
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=True)
-    files = [f for f in workdir.glob("video.*")]
+    if info and info.get("entries"):
+        info = next((e for e in info["entries"] if e), info)
+    files = [f for f in workdir.glob("video.*") if f.suffix not in (".part", ".ytdl")]
     if not files:
-        raise RuntimeError("trop_longue" if info and (info.get("duration") or 0) > MAX_SECONDS else "aucun fichier")
+        raise RuntimeError("yt-dlp n'a produit aucun fichier")
     meta = {
         "auteur": info.get("uploader") or info.get("channel") or "",
         "compte": info.get("uploader_id") or info.get("channel_id") or "",
@@ -131,6 +132,13 @@ UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.
       "(KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1")
 
 
+def clean_url(u: str) -> str:
+    u = re.sub(r"\\+u0026", "&", u)
+    u = re.sub(r"\\+u002[fF]", "/", u)
+    u = u.replace("\\", "").replace("&amp;", "&")
+    return u
+
+
 def download_instagram_embed(url: str, workdir: Path) -> tuple[Path, dict]:
     """Secours : page « embed » publique d'Instagram, qui contient souvent le lien direct de la vidéo."""
     m = re.search(r"instagram\.com/(?:[^/]+/)?(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)", url)
@@ -144,15 +152,18 @@ def download_instagram_embed(url: str, workdir: Path) -> tuple[Path, dict]:
                       follow_redirects=True, timeout=30)
         html = r.text
         vid = None
-        for pat in (r'"video_url"\s*:\s*"([^"]+)"', r'\\"video_url\\"\s*:\s*\\"([^"\\]+)',
-                    r'<video[^>]+src="([^"]+)"', r'"contentUrl"\s*:\s*"([^"]+)"'):
-            mm = re.search(pat, html)
-            if mm:
-                vid = mm.group(1)
+        for mm in re.finditer(r'video_url\\*"\s*:\s*\\*"(.+?)\\*"', html):
+            cand = clean_url(mm.group(1))
+            if cand.startswith("https://"):
+                vid = cand
                 break
+        if not vid:
+            for pat in (r'<video[^>]+src="([^"]+)"', r'"contentUrl"\s*:\s*"([^"]+)"'):
+                mm = re.search(pat, html)
+                if mm and clean_url(mm.group(1)).startswith("https://"):
+                    vid = clean_url(mm.group(1))
+                    break
         if vid:
-            vid = json.loads('"' + vid.replace('"', '\\"') + '"') if "\\u" in vid or "\\/" in vid else vid
-            vid = vid.replace("&amp;", "&")
             out = workdir / "video.mp4"
             with httpx.stream("GET", vid, headers={"User-Agent": UA}, follow_redirects=True, timeout=120) as resp:
                 resp.raise_for_status()
