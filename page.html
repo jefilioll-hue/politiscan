@@ -227,7 +227,7 @@ function render(d,id){
     <div class="item"><b>${esc(S.formule)}</b></div>
     <div class="item">${S.nb_phrases} phrases : ${S.nb_notees} notées, ${S.nb_phrases-S.nb_notees} hors note. Seuls les faits vérifiables sont notés ; les opinions ne comptent pas dans la note.</div>
     <div class="item">Barème : 8 à 10 Fiable · 6 à 7,9 À nuancer · 4 à 5,9 Douteux · moins de 4 Trompeur. Les notes portent sur des phrases, pas sur la personne.</div>
-    <div class="item small mute">Analyse produite par une IA (Gemini) avec recherche Google. Elle peut se tromper : ouvre les sources avant de partager.</div>
+    <div class="item small mute">Analyse produite par une IA${(d.modeles||[]).length?" ("+esc(d.modeles.join(", "))+")":""} à partir de la transcription et d'une recherche web. Les textes et graphiques affichés à l'écran ne sont pas lus. L'IA peut se tromper : ouvre les sources avant de partager.</div>
     ${(d.sources_web||[]).length?`<div class="item"><b>${d.sources_web.length} sources web consultées</b>${srcList(d.sources_web)}</div>`:""}`);
   html+=`<div class="tools"><button class="ghost" id="copy">Copier le résumé</button><a class="btn" href="/" style="text-align:center;text-decoration:none">Nouveau scan</a></div>`;
   F.innerHTML=html;

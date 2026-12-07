@@ -1,9 +1,9 @@
 """PolitiScan : fiche de vérification d'une vidéo politique (Instagram, TikTok, YouTube).
 
 Variables d'environnement :
-  GEMINI_API_KEY     (obligatoire) clé Google AI Studio
+  GROQ_API_KEY       (conseillé)   clé gratuite console.groq.com : transcription + IA
+  GEMINI_API_KEY     (optionnel)   clé gratuite aistudio.google.com : IA de secours
   ACCESS_CODE        (conseillé)   code demandé pour lancer un scan
-  GEMINI_MODEL       (optionnel)   défaut : gemini-flash-latest
   INSTAGRAM_COOKIES  (optionnel)   cookies Instagram au format Netscape, si Instagram bloque
 """
 import json
@@ -21,7 +21,6 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
 ACCESS_CODE = os.environ.get("ACCESS_CODE", "").strip()
-MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest").strip()
 MAX_SECONDS = 300
 HERE = Path(__file__).parent
 PAGE = (HERE / "page.html").read_text(encoding="utf-8")
@@ -137,69 +136,30 @@ def shrink(path: Path) -> Path:
     return out
 
 
-# ---------------------------------------------------------------- analyse Gemini
-PROMPT = """Tu es l'équipe de vérification d'une application de décryptage de vidéos politiques françaises.
-Regarde et écoute TOUTE la vidéo jointe (paroles, textes et graphiques à l'écran). Si c'est un enregistrement
-d'écran d'un téléphone, ignore l'interface de l'application et analyse seulement la vidéo qui est lue.
+# ---------------------------------------------------------------- moteur IA (gratuit, multi-fournisseurs)
+# Étape 1 : transcription audio (Groq Whisper, gratuit ; secours : Gemini)
+# Étape 2 : extraction des affirmations (LLM)
+# Étape 3 : recherche web gratuite (DuckDuckGo + Wikipédia)
+# Étape 4 : verdicts sourcés (LLM)
+# Chaque appel LLM essaie les fournisseurs dans l'ordre et passe au suivant si le quota est atteint.
+import httpx
 
-Informations connues sur la publication (peuvent être vides) :
-{meta}
+GROQ_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_MODELS = [m.strip() for m in os.environ.get(
+    "GEMINI_MODELS", "gemini-flash-lite-latest,gemini-flash-latest").split(",") if m.strip()]
+GROQ_MODELS = [m.strip() for m in os.environ.get(
+    "GROQ_MODELS", "openai/gpt-oss-120b,llama-3.3-70b-versatile,openai/gpt-oss-20b").split(",") if m.strip()]
+# modèles épuisés : {nom: heure jusqu'à laquelle on l'évite}
+COOLDOWN: dict = {}
 
-Travail demandé :
-1. Transcris fidèlement ce qui est dit.
-2. Découpe le propos en phrases-clés (5 à 12). Pour chacune, classe-la :
-   - "fait" : affirmation vérifiable (chiffre, date, événement, citation, loi…)
-   - "opinion" : jugement, prédiction ou valeur, non vérifiable comme vrai/faux
-   - "hors_note" : formule de liaison, appel à s'abonner, etc.
-3. Pour chaque "fait", UTILISE LA RECHERCHE GOOGLE pour le vérifier avec des sources fiables
-   (institutions, instituts de sondage, presse reconnue, ministère de l'Intérieur, INSEE, Légifrance…).
-   Donne une note de 1 à 10 (10 = parfaitement exact) et un verdict parmi :
-   "Exact", "Globalement exact", "Approximatif", "Trompeur", "Inexact", "Invérifiable".
-   Si les preuves manquent, dis-le et mets "Invérifiable" avec note null.
-4. Pour les opinions : formule la question de fond, dis si le débat est ouvert ou s'il y a un consensus,
-   et donne les arguments sourcés pour et contre quand ils existent.
-5. "Ce qu'en pensent les autres" : pour la ou les 1-2 grandes questions politiques de la vidéo,
-   donne les positions de responsables politiques de bords différents (gauche, centre, droite, RN…)
-   avec ce qu'ils ont réellement dit, et une source. Sois équilibré : au moins 3 bords différents.
-6. "Candidats 2027" : position des principaux candidats déclarés ou pressentis à la présidentielle 2027
-   sur la question principale, uniquement si c'est documenté (sinon liste vide).
-Reste strictement neutre : tu ne juges pas la personne, seulement l'exactitude des phrases.
 
-Réponds UNIQUEMENT avec un objet JSON valide (pas de texte autour, pas de ```), de cette forme :
-{{
- "politique": true,
- "titre": "la phrase la plus marquante de la vidéo, entre 8 et 20 mots",
- "orateur": "nom de la personne qui parle, ou 'Voix non identifiée'",
- "format": "ex : Analyse politique face caméra sur les sondages",
- "resume": "3 phrases",
- "transcription": "texte complet",
- "phrases": [
-   {{"citation": "phrase exacte ou quasi exacte", "titre_court": "5 à 8 mots", "type": "fait",
-     "note": 7, "verdict": "Globalement exact",
-     "explication": ["point 1", "point 2"],
-     "sources": [{{"titre": "Média, « titre », date", "url": "https://..."}}]}}
- ],
- "opinions": [
-   {{"idee": "citation", "question": "question aux experts", "statut": "Débat ouvert",
-     "pour": ["argument sourcé"], "contre": ["argument sourcé"],
-     "sources": [{{"titre": "...", "url": "https://..."}}]}}
- ],
- "autres_camps": [
-   {{"question": "question politique", "positions": [
-     {{"qui": "Nom", "parti": "Parti", "position": "Pour|Contre|Autre idée",
-       "resume": "ce qu'il/elle a dit", "source": {{"titre": "...", "url": "https://..."}}}}]}}
- ],
- "candidats_2027": [
-   {{"nom": "Nom", "parti": "Parti", "position": "Pour|Contre|Autre idée", "resume": "..."}}
- ],
- "a_verifier": {{"titre": "titre court de la phrase la plus problématique", "resume": "1 phrase"}}
-}}
-Si la vidéo n'est pas politique, renvoie {{"politique": false, "resume": "..."}}.
-"""
+class QuotaError(Exception):
+    pass
 
 
 def extract_json(text: str) -> dict:
-    text = text.strip()
+    text = (text or "").strip()
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end < 0:
@@ -207,55 +167,242 @@ def extract_json(text: str) -> dict:
     return json.loads(text[start:end + 1])
 
 
-def analyse(video: Path, meta: dict, jid: str) -> dict:
+def _gemini(model: str, prompt: str) -> str:
     from google import genai
     from google.genai import types
+    client = genai.Client(api_key=GEMINI_KEY)
+    try:
+        r = client.models.generate_content(
+            model=model, contents=prompt,
+            config=types.GenerateContentConfig(response_mime_type="application/json"))
+    except Exception as e:
+        m = str(e)
+        if "429" in m or "RESOURCE_EXHAUSTED" in m or "quota" in m.lower():
+            raise QuotaError(m)
+        raise
+    return r.text or ""
 
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-    set_job(jid, step="Envoi de la vidéo à l'IA")
-    f = client.files.upload(file=str(video), config={"mime_type": "video/mp4"})
-    for _ in range(90):
-        f = client.files.get(name=f.name)
-        state = getattr(f.state, "name", str(f.state))
-        if state == "ACTIVE":
-            break
-        if state == "FAILED":
-            raise RuntimeError("L'IA n'a pas pu lire la vidéo.")
-        time.sleep(2)
 
-    set_job(jid, step="Transcription et vérification des faits (environ 1 minute)")
-    meta_txt = json.dumps({k: v for k, v in meta.items() if v}, ensure_ascii=False)
-    resp = None
-    for attempt in range(2):
+def _groq(model: str, prompt: str) -> str:
+    r = httpx.post(
+        "https://api.groq.com/openai/v1/chat/completions",
+        headers={"Authorization": f"Bearer {GROQ_KEY}"},
+        json={"model": model, "temperature": 0.2,
+              "response_format": {"type": "json_object"},
+              "messages": [{"role": "user", "content": prompt}]},
+        timeout=180)
+    if r.status_code in (413, 429):
+        raise QuotaError(r.text[:200])
+    r.raise_for_status()
+    return r.json()["choices"][0]["message"]["content"]
+
+
+def llm_json(prompt: str, jid: str) -> dict:
+    chain = []
+    if GEMINI_KEY:
+        chain += [("gemini", m) for m in GEMINI_MODELS]
+    if GROQ_KEY:
+        chain += [("groq", m) for m in GROQ_MODELS]
+    if not chain:
+        raise RuntimeError("Aucune clé IA configurée (GROQ_API_KEY ou GEMINI_API_KEY).")
+    errors = []
+    for prov, model in chain:
+        if COOLDOWN.get(model, 0) > time.time():
+            continue
         try:
-            resp = client.models.generate_content(
-                model=MODEL,
-                contents=[f, PROMPT.format(meta=meta_txt)],
-                config=types.GenerateContentConfig(
-                    tools=[types.Tool(google_search=types.GoogleSearch())],
-                ),
-            )
-            data = extract_json(resp.text or "")
-            break
-        except (ValueError, json.JSONDecodeError):
-            if attempt == 1:
-                raise RuntimeError("L'IA a renvoyé une réponse illisible. Relance le scan.")
-    try:
-        client.files.delete(name=f.name)
-    except Exception:
-        pass
+            text = _gemini(model, prompt) if prov == "gemini" else _groq(model, prompt)
+            data = extract_json(text)
+            with LOCK:
+                JOBS.get(jid, {}).setdefault("modeles", []).append(model)
+            return data
+        except QuotaError:
+            COOLDOWN[model] = time.time() + 15 * 60
+            errors.append(f"{model} : quota atteint")
+        except Exception as e:
+            errors.append(f"{model} : {str(e)[:120]}")
+    raise RuntimeError("Tous les modèles IA ont échoué. " + " | ".join(errors[-4:]))
 
-    # Sources réellement consultées par la recherche Google
-    web = []
+
+def transcribe(video: Path, jid: str) -> str:
+    set_job(jid, step="Transcription de l'audio")
+    audio = video.with_name("audio.mp3")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-t", str(MAX_SECONDS),
+                    "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", str(audio)], check=True, timeout=300)
+    errors = []
+    if GROQ_KEY:
+        for model in ("whisper-large-v3-turbo", "whisper-large-v3"):
+            try:
+                with audio.open("rb") as fh:
+                    r = httpx.post("https://api.groq.com/openai/v1/audio/transcriptions",
+                                   headers={"Authorization": f"Bearer {GROQ_KEY}"},
+                                   data={"model": model, "language": "fr", "response_format": "text"},
+                                   files={"file": ("audio.mp3", fh, "audio/mpeg")}, timeout=180)
+                r.raise_for_status()
+                return r.text.strip()
+            except Exception as e:
+                errors.append(f"{model} : {str(e)[:120]}")
+    if GEMINI_KEY:
+        from google import genai
+        client = genai.Client(api_key=GEMINI_KEY)
+        f = client.files.upload(file=str(audio), config={"mime_type": "audio/mpeg"})
+        for model in GEMINI_MODELS:
+            try:
+                r = client.models.generate_content(
+                    model=model, contents=[f, "Transcris fidèlement cet audio en français. Texte brut seulement."])
+                return (r.text or "").strip()
+            except Exception as e:
+                errors.append(f"{model} : {str(e)[:120]}")
+    raise RuntimeError("Transcription impossible. " + " | ".join(errors[-3:]))
+
+
+def web_search(query: str, n: int = 4) -> list:
+    out = []
     try:
-        gm = resp.candidates[0].grounding_metadata
-        for ch in (gm.grounding_chunks or []):
-            if ch.web and ch.web.uri:
-                web.append({"titre": ch.web.title or ch.web.uri, "url": ch.web.uri})
+        from ddgs import DDGS
+        for r in DDGS().text(query, region="fr-fr", max_results=n) or []:
+            if r.get("href", "").startswith("https://"):
+                out.append({"titre": r.get("title", ""), "url": r["href"], "extrait": (r.get("body") or "")[:260]})
     except Exception:
         pass
-    data["sources_web"] = web
-    return data
+    if len(out) < 2:  # secours : Wikipédia
+        try:
+            r = httpx.get("https://fr.wikipedia.org/w/api.php", timeout=20, headers={"User-Agent": "PolitiScan/1.0"},
+                          params={"action": "query", "list": "search", "srsearch": query, "format": "json", "srlimit": 3})
+            for s in r.json().get("query", {}).get("search", []):
+                out.append({"titre": "Wikipédia : " + s["title"],
+                            "url": "https://fr.wikipedia.org/wiki/" + s["title"].replace(" ", "_"),
+                            "extrait": re.sub(r"<[^>]+>", "", s.get("snippet", ""))[:260]})
+        except Exception:
+            pass
+    return out[:n]
+
+
+PROMPT_EXTRACT = """Tu analyses une vidéo politique française publiée sur les réseaux sociaux.
+Infos de publication : {meta}
+
+Transcription :
+\"\"\"{transcript}\"\"\"
+
+Découpe le propos en 5 à 12 phrases-clés et classe chacune :
+- "fait" : affirmation vérifiable (chiffre, date, événement, citation, loi…)
+- "opinion" : jugement, prédiction ou valeur
+- "hors_note" : liaison, appel à s'abonner…
+Pour chaque fait et chaque opinion, écris une requête de recherche web courte et précise en français
+(mots-clés, année, source probable) pour la vérifier.
+Identifie aussi la grande question politique de la vidéo.
+
+Réponds uniquement en JSON :
+{{"politique": true, "titre": "phrase la plus marquante, 8 à 20 mots", "orateur": "nom ou 'Voix non identifiée'",
+"format": "ex : Analyse face caméra sur les sondages", "resume": "3 phrases",
+"phrases": [{{"citation": "...", "titre_court": "5 à 8 mots", "type": "fait|opinion|hors_note", "requete": "..."}}],
+"question_principale": "question politique en une phrase",
+"requete_positions": "requête pour trouver les positions des partis sur cette question"}}
+Si la vidéo n'est pas politique : {{"politique": false, "resume": "..."}}"""
+
+PROMPT_VERDICT = """Tu es vérificateur de faits pour une application neutre de décryptage politique.
+Date du jour : {today}. Vidéo : {meta}
+
+Transcription :
+\"\"\"{transcript}\"\"\"
+
+Phrases à traiter (avec résultats de recherche web numérotés) :
+{items}
+
+Résultats de recherche sur les positions politiques autour de : « {question} »
+{positions}
+
+Consignes :
+- Pour chaque "fait" : note de 1 à 10 (10 = exact) et verdict parmi Exact, Globalement exact, Approximatif,
+  Trompeur, Inexact, Invérifiable. Appuie-toi d'abord sur les résultats fournis, que tu cites par leur code [S..].
+  Tu peux utiliser tes connaissances, mais signale-le dans l'explication ("d'après les données connues").
+  Si rien ne permet de trancher : verdict "Invérifiable" et note null.
+- Pour chaque "opinion" : question de fond, statut ("Débat ouvert" ou "Large consensus"), arguments pour et contre.
+- "autres_camps" : positions réelles et documentées de responsables d'au moins 3 bords différents sur la question.
+- "candidats_2027" : position des principaux candidats déclarés ou pressentis pour 2027, si documentée.
+- Reste neutre : tu notes l'exactitude des phrases, jamais la personne. N'invente aucune citation ni source.
+
+Réponds uniquement en JSON :
+{{"phrases": [{{"index": 0, "note": 7, "verdict": "...", "explication": ["..."], "sources": ["S1", "S3"]}}],
+"opinions": [{{"index": 5, "question": "...", "statut": "Débat ouvert", "pour": ["..."], "contre": ["..."], "sources": ["S9"]}}],
+"autres_camps": [{{"question": "...", "positions": [{{"qui": "Nom", "parti": "...", "position": "Pour|Contre|Autre idée", "resume": "...", "source": "P2"}}]}}],
+"candidats_2027": [{{"nom": "...", "parti": "...", "position": "Pour|Contre|Autre idée", "resume": "..."}}],
+"a_verifier": {{"index": 0, "resume": "1 phrase"}}}}"""
+
+
+def analyse(video: Path, meta: dict, jid: str) -> dict:
+    transcript = transcribe(video, jid)
+    if len(transcript) < 15:
+        raise RuntimeError("Aucune parole détectée dans la vidéo.")
+    meta_txt = json.dumps({k: v for k, v in meta.items() if v and k != "lien"}, ensure_ascii=False)[:2000]
+
+    set_job(jid, step="Repérage des affirmations")
+    base = llm_json(PROMPT_EXTRACT.format(meta=meta_txt, transcript=transcript[:12000]), jid)
+    base["transcription"] = transcript
+    if base.get("politique") is False:
+        return base
+    phrases = base.get("phrases", [])[:12]
+
+    set_job(jid, step="Recherche de sources sur le web")
+    pool, items = {}, []
+    for i, p in enumerate(phrases):
+        line = f"[{i}] ({p.get('type')}) « {p.get('citation', '')} »"
+        if p.get("type") in ("fait", "opinion") and p.get("requete"):
+            for r in web_search(p["requete"]):
+                code = f"S{len(pool) + 1}"
+                pool[code] = r
+                line += f"\n   {code} : {r['titre']} — {r['extrait']}"
+        items.append(line)
+    pos_lines = []
+    for q in filter(None, [base.get("requete_positions"),
+                           (base.get("question_principale") or "") + " position partis 2027"]):
+        for r in web_search(q, 5):
+            code = f"P{len(pool) + 1}"
+            pool[code] = r
+            pos_lines.append(f"{code} : {r['titre']} — {r['extrait']}")
+
+    set_job(jid, step="Vérification et notation des faits")
+    v = llm_json(PROMPT_VERDICT.format(
+        today=time.strftime("%d/%m/%Y"), meta=meta_txt, transcript=transcript[:8000],
+        items="\n".join(items), question=base.get("question_principale", ""),
+        positions="\n".join(pos_lines) or "(aucun résultat)"), jid)
+
+    def src(codes):
+        out = []
+        for c in codes or []:
+            c = str(c).strip("[] ")
+            if c in pool and pool[c] not in out:
+                out.append({"titre": pool[c]["titre"], "url": pool[c]["url"]})
+        return out
+
+    for x in v.get("phrases", []):
+        i = x.get("index")
+        if isinstance(i, int) and 0 <= i < len(phrases) and phrases[i].get("type") == "fait":
+            phrases[i].update(note=x.get("note"), verdict=x.get("verdict", ""),
+                              explication=x.get("explication", []), sources=src(x.get("sources")))
+    for p in phrases:
+        if p.get("type") == "fait" and "verdict" not in p:
+            p.update(note=None, verdict="Invérifiable", explication=["Aucune vérification n'a pu être faite."], sources=[])
+    opinions = []
+    for o in v.get("opinions", []):
+        i = o.get("index")
+        idee = phrases[i]["citation"] if isinstance(i, int) and 0 <= i < len(phrases) else o.get("idee", "")
+        opinions.append({"idee": idee, "question": o.get("question", ""), "statut": o.get("statut", "Débat ouvert"),
+                         "pour": o.get("pour", []), "contre": o.get("contre", []), "sources": src(o.get("sources"))})
+    for q in v.get("autres_camps", []):
+        for p in q.get("positions", []):
+            s = src([p.get("source")])
+            p["source"] = s[0] if s else None
+    av = v.get("a_verifier") or {}
+    ai = av.get("index")
+    a_verifier = ({"titre": phrases[ai].get("titre_court", ""), "resume": av.get("resume", "")}
+                  if isinstance(ai, int) and 0 <= ai < len(phrases) else None)
+
+    base.update(phrases=phrases, opinions=opinions, autres_camps=v.get("autres_camps", []),
+                candidats_2027=v.get("candidats_2027", []), a_verifier=a_verifier,
+                sources_web=[{"titre": r["titre"], "url": r["url"]} for r in pool.values()])
+    with LOCK:
+        base["modeles"] = list(dict.fromkeys(JOBS.get(jid, {}).get("modeles", [])))
+    return base
 
 
 def run_job(jid: str, url: str | None = None, upload_path: Path | None = None, meta: dict | None = None):
@@ -273,8 +420,6 @@ def run_job(jid: str, url: str | None = None, upload_path: Path | None = None, m
                 raise RuntimeError("BLOQUE:" + msg[:300])
         else:
             video = upload_path
-        set_job(jid, status="running", step="Préparation de la vidéo")
-        video = shrink(video)
         data = analyse(video, meta, jid)
         data["meta"] = meta
         if data.get("politique") is False:
@@ -365,7 +510,7 @@ def job(jid: str):
 
 @app.get("/api/config")
 def config():
-    return {"code_requis": bool(ACCESS_CODE), "modele": MODEL}
+    return {"code_requis": bool(ACCESS_CODE), "groq": bool(GROQ_KEY), "gemini": bool(GEMINI_KEY)}
 
 
 @app.get("/healthz")
