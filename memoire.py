@@ -142,3 +142,93 @@ def fichiers() -> list:
 def fichier(personne: str) -> list:
     rows = _exec(f"SELECT {COLS} FROM faits WHERE personne = ? ORDER BY cree DESC", (cle(personne),), fetch=True)
     return [_row(r) for r in rows]
+
+
+# ---------------------------------------------------------------- historique des scans
+def _scans_table():
+    with _LOCK:
+        cur = conn().cursor()
+        cur.execute("""CREATE TABLE IF NOT EXISTS scans (
+            id TEXT PRIMARY KEY, cree DOUBLE PRECISION, titre TEXT, orateur TEXT, lien TEXT,
+            score DOUBLE PRECISION, label TEXT, couleur TEXT, bord TEXT, nb_faits INTEGER,
+            nb_faux INTEGER, nb_vrais INTEGER, resultat TEXT)""")
+        if not DB_URL:
+            _conn.commit()
+
+
+_scans_ok = False
+
+
+def _ensure():
+    global _scans_ok
+    if not _scans_ok:
+        _scans_table()
+        _scans_ok = True
+
+
+BORDS = ["gauche", "centre", "droite", "neutre"]
+
+
+def bord_normalise(x: str) -> str:
+    v = cle(x or "")
+    if "gauche" in v:
+        return "gauche"
+    if "droite" in v:
+        return "droite"
+    if "centre" in v:
+        return "centre"
+    return "neutre"
+
+
+def enregistrer_scan(sid: str, result: dict, lien: str = ""):
+    _ensure()
+    sc = result.get("score", {}) or {}
+    faits = [p for p in result.get("phrases", []) if p.get("type") == "fait" and p.get("note") is not None]
+    faux = sum(1 for p in faits if p["note"] <= 4)
+    vrais = sum(1 for p in faits if p["note"] >= 7)
+    bord = bord_normalise((result.get("orientation") or {}).get("bord", ""))
+    args = (time.time(), result.get("titre", ""), result.get("orateur", ""), lien, sc.get("valeur"),
+            sc.get("label", ""), sc.get("couleur", ""), bord, len(faits), faux, vrais,
+            json.dumps(result, ensure_ascii=False))
+    if _exec("SELECT id FROM scans WHERE id = ?", (sid,), fetch=True):
+        _exec("UPDATE scans SET cree=?, titre=?, orateur=?, lien=?, score=?, label=?, couleur=?, bord=?, "
+              "nb_faits=?, nb_faux=?, nb_vrais=?, resultat=? WHERE id=?", args + (sid,))
+    else:
+        _exec("INSERT INTO scans (cree, titre, orateur, lien, score, label, couleur, bord, nb_faits, nb_faux, "
+              "nb_vrais, resultat, id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", args + (sid,))
+
+
+def scan(sid: str):
+    _ensure()
+    r = _exec("SELECT resultat FROM scans WHERE id = ?", (sid,), fetch=True)
+    return json.loads(r[0][0]) if r else None
+
+
+def historique(limite: int = 100) -> list:
+    _ensure()
+    rows = _exec("SELECT id, cree, titre, orateur, lien, score, label, couleur, bord FROM scans "
+                 "ORDER BY cree DESC LIMIT ?", (limite,), fetch=True)
+    return [{"id": r[0], "date": time.strftime("%d/%m/%Y %H:%M", time.localtime(r[1] or 0)), "titre": r[2],
+             "orateur": r[3], "lien": r[4], "score": r[5], "label": r[6], "couleur": r[7], "bord": r[8]}
+            for r in rows]
+
+
+def camps() -> dict:
+    _ensure()
+    rows = _exec("SELECT bord, score, nb_faits, nb_faux, nb_vrais FROM scans", fetch=True)
+    out = {b: {"videos": 0, "notees": 0, "somme": 0.0, "faits": 0, "faux": 0, "vrais": 0} for b in BORDS}
+    for b, s, nf, nfx, nv in rows:
+        c = out.setdefault(b or "neutre", {"videos": 0, "notees": 0, "somme": 0.0, "faits": 0, "faux": 0, "vrais": 0})
+        c["videos"] += 1
+        if s is not None:
+            c["notees"] += 1
+            c["somme"] += s
+        c["faits"] += nf or 0
+        c["faux"] += nfx or 0
+        c["vrais"] += nv or 0
+    for c in out.values():
+        c["moyenne"] = round(c["somme"] / c["notees"], 1) if c["notees"] else None
+        c["pct_faux"] = round(100 * c["faux"] / c["faits"]) if c["faits"] else None
+        c["pct_vrais"] = round(100 * c["vrais"] / c["faits"]) if c["faits"] else None
+        del c["somme"]
+    return out

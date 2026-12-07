@@ -431,7 +431,10 @@ Découpe le propos en 5 à 12 phrases-clés et classe chacune :
 - "hors_note" : liaison, appel à s'abonner…
 Pour chaque fait et chaque opinion, écris une requête de recherche web courte et précise en français
 (mots-clés, année, source probable) pour la vérifier.
-Identifie aussi la grande question politique de la vidéo.
+Identifie aussi la grande question politique de la vidéo, et l'orientation politique du message de la vidéo :
+"gauche" s'il défend la gauche ou attaque la droite, "droite" s'il défend la droite ou attaque la gauche,
+"centre" pour le camp présidentiel / centriste, "neutre" pour un contenu informatif équilibré. Tu classes le
+message, pas la personne, et sans jugement de valeur.
 
 Réponds uniquement en JSON :
 {{"politique": true, "titre": "phrase la plus marquante, 8 à 20 mots", "orateur": "nom ou 'Voix non identifiée'",
@@ -439,6 +442,7 @@ Réponds uniquement en JSON :
 "phrases": [{{"citation": "...", "titre_court": "5 à 8 mots", "type": "fait|opinion|hors_note", "requete": "...",
   "personnes": ["Nom Prénom des personnalités ou partis dont parle la phrase, ex : Jordan Bardella, RN"]}}],
 "question_principale": "question politique en une phrase",
+"orientation": {{"bord": "gauche|centre|droite|neutre", "raison": "1 phrase factuelle : quel camp le message défend ou attaque"}},
 "requete_positions": "requête pour trouver les positions des partis sur cette question"}}
 Si la vidéo n'est pas politique : {{"politique": false, "resume": "..."}}"""
 
@@ -513,6 +517,8 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     partiel(jid, transcription=transcript[:600])
     base = llm_json(PROMPT_EXTRACT.format(meta=meta_txt, transcript=transcript[:12000]), jid)
     base["transcription"] = transcript
+    if not isinstance(base.get("orientation"), dict):
+        base["orientation"] = {"bord": str(base.get("orientation") or "neutre"), "raison": ""}
     if base.get("politique") is False:
         return base
     phrases = dicts(base.get("phrases"))[:12]
@@ -653,6 +659,10 @@ def run_job(jid: str, url: str | None = None, upload_path: Path | None = None, m
             log(jid, f"mémoire : {result['memoire'].get('retrouves', 0)} retrouvés, {n} ajoutés")
         except Exception as e:
             log(jid, "mémoire non enregistrée : " + str(e)[:200])
+        try:
+            memoire.enregistrer_scan(jid, result, (meta or {}).get("lien", ""))
+        except Exception as e:
+            log(jid, "historique non enregistré : " + str(e)[:200])
         set_job(jid, status="done", step="Terminé", result=result, progress=100)
     except Exception as e:
         msg = str(e)
@@ -705,6 +715,12 @@ def fiche(jid: str):
     return PAGE
 
 
+@app.get("/historique", response_class=HTMLResponse)
+@app.get("/camps", response_class=HTMLResponse)
+def onglets():
+    return PAGE
+
+
 @app.get("/scan")
 def scan_get(url: str = "", code: str = ""):
     """Utilisé par le raccourci iPhone : ouvre directement la fiche."""
@@ -733,9 +749,33 @@ async def upload(request: Request, file: UploadFile = File(...), code: str = For
 def job(jid: str):
     with LOCK:
         j = JOBS.get(jid)
-        if not j:
-            return JSONResponse({"status": "missing"}, status_code=404)
-        return dict(j)
+        if j:
+            return dict(j)
+    try:
+        r = memoire.scan(jid)
+    except Exception:
+        r = None
+    if r:
+        return {"status": "done", "result": r, "progress": 100}
+    return JSONResponse({"status": "missing"}, status_code=404)
+
+
+@app.get("/api/historique")
+def api_historique(code: str = ""):
+    check_code(code)
+    return {"permanente": memoire.permanente(), "scans": memoire.historique()}
+
+
+@app.get("/api/camps")
+def api_camps(code: str = ""):
+    check_code(code)
+    return {"permanente": memoire.permanente(), "camps": memoire.camps(), "scans": memoire.historique(500)}
+
+
+@app.get("/api/check")
+def api_check(code: str = ""):
+    check_code(code)
+    return {"ok": True}
 
 
 @app.get("/api/config")
