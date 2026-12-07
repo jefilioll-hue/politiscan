@@ -1,0 +1,5 @@
+fastapi==0.118.0
+uvicorn[standard]==0.37.0
+python-multipart==0.0.20
+google-genai>=1.40
+yt-dlp
