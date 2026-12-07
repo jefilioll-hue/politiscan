@@ -527,6 +527,9 @@ def lire_sous_titres(video: Path, jid: str) -> str:
     return meilleur
 
 
+SEGMENTS: dict = {}  # jid -> segments horodatés de la transcription
+
+
 def transcribe(video: Path, jid: str) -> str:
     if not a_audio(video):
         texte = lire_sous_titres(video, jid)
@@ -554,10 +557,16 @@ def transcribe(video: Path, jid: str) -> str:
                 with audio.open("rb") as fh:
                     r = httpx.post("https://api.groq.com/openai/v1/audio/transcriptions",
                                    headers={"Authorization": f"Bearer {GROQ_KEY}"},
-                                   data={"model": model, "language": "fr", "response_format": "text"},
+                                   data={"model": model, "language": "fr", "response_format": "verbose_json"},
                                    files={"file": ("audio.mp3", fh, "audio/mpeg")}, timeout=180)
                 r.raise_for_status()
-                return r.text.strip()
+                try:
+                    jj = r.json()
+                    SEGMENTS[jid] = [{"start": float(sg.get("start", 0)), "end": float(sg.get("end", 0)),
+                                      "text": str(sg.get("text", ""))} for sg in jj.get("segments", [])]
+                    return str(jj.get("text", "")).strip()
+                except Exception:
+                    return r.text.strip()
             except Exception as e:
                 errors.append(f"{model} : {str(e)[:120]}")
     if GEMINI_KEY:
@@ -1297,6 +1306,10 @@ def run_job(jid: str, url: str | None = None, upload_path: Path | None = None, m
             return
         result = compute_score(data)
         try:
+            ajouter_extraits(result, video, jid)
+        except Exception as e:
+            log(jid, "extraits : " + str(e)[:150])
+        try:
             n = memoire.enregistrer(result, (meta or {}).get("lien", ""))
             result.setdefault("memoire", {})["ajoutes"] = n
             log(jid, f"mémoire : {result['memoire'].get('retrouves', 0)} retrouvés, {n} ajoutés")
@@ -1320,6 +1333,42 @@ def run_job(jid: str, url: str | None = None, upload_path: Path | None = None, m
         shutil.rmtree(workdir, ignore_errors=True)
         if upload_path:
             shutil.rmtree(upload_path.parent, ignore_errors=True)
+
+
+def ajouter_extraits(result: dict, video: Path, jid: str):
+    """Pour chaque phrase : l'instant où elle est dite (timecode) et une image de la vidéo à ce moment (ffmpeg, gratuit)."""
+    segs = SEGMENTS.pop(jid, None) or []
+    if not segs:
+        return
+    import base64
+    n_img = 0
+    for p in result.get("phrases", []) or []:
+        cible = _words(p.get("citation", ""))
+        if len(cible) < 3:
+            continue
+        meilleur = (0.0, None)
+        for k in range(len(segs)):
+            for w in (1, 2, 3):
+                fen = segs[k:k + w]
+                if len(fen) < w:
+                    continue
+                sc = len(cible & _words(" ".join(x["text"] for x in fen))) / len(cible)
+                if sc > meilleur[0] + 0.01:
+                    meilleur = (sc, fen[0]["start"])
+        if meilleur[1] is None or meilleur[0] < 0.4:
+            continue
+        t = max(0, int(meilleur[1]))
+        p["t"] = t
+        if n_img < 12:
+            try:
+                img = video.with_name(f"ex{n_img}.jpg")
+                subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", str(t), "-i", str(video), "-frames:v", "1",
+                                "-vf", "scale=220:-2", "-q:v", "9", str(img)], check=True, timeout=40)
+                p["image"] = "data:image/jpeg;base64," + base64.b64encode(img.read_bytes()).decode()
+                n_img += 1
+            except Exception as e:
+                log(jid, "extrait image : " + str(e)[:100])
+    log(jid, f"extraits horodatés : {sum(1 for p in result.get('phrases', []) if p.get('t') is not None)} phrases")
 
 
 def start_url(url: str, refaire: bool = False) -> str:

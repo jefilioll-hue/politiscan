@@ -29,6 +29,7 @@ label{font-weight:600;display:block;margin-bottom:6px}
 .gp span{font-size:13px;padding:3px 8px;border-radius:8px;background:var(--soft)}
 .gp .pour{background:color-mix(in srgb,var(--vert) 22%,#fff)}.gp .contre{background:color-mix(in srgb,var(--rouge) 22%,#fff)}
 .gp .abstention{background:color-mix(in srgb,var(--jaune) 30%,#fff)}
+.tc{display:flex;gap:10px;align-items:center;text-decoration:none;color:inherit}.tc img{width:92px;border-radius:10px;display:block}.tc b{font-size:14px}
 .mini{position:relative;display:block;width:150px;border-radius:14px;overflow:hidden;align-self:flex-start}
 .mini img{display:block;width:100%;aspect-ratio:9/16;object-fit:cover}
 .mini span{position:absolute;inset:0;margin:auto;width:46px;height:46px;border-radius:50%;background:#fff;color:#16181d;display:grid;place-items:center;font-size:20px;opacity:.9}
@@ -238,6 +239,13 @@ const bd=b=>`<span class="bd b-${esc(b||"neutre")}">${esc(BORD[b]||"Neutre")}</s
 function hrow(x){return`<a class="hrow" href="/f/${esc(x.id)}"><span class="pill c-${esc(x.couleur||"gris")}">${x.score==null?"–":esc(String(x.score).replace(".",","))}</span><span><span class="t">${esc(x.titre||"Scan")}</span><br><span class="small mute">${esc(x.date)} · ${esc(x.orateur||"")} </span>${bd(x.bord)}</span></a>`}
 async function api(path){const r=await fetch(path+(path.includes("?")?"&":"?")+"code="+encodeURIComponent(code()));if(r.status===403)throw new Error("code");return r.json()}
 
+function tcTime(t){return Math.floor(t/60)+":"+String(t%60).padStart(2,"0")}
+function tcCard(p,lien){
+  const ok=lien&&/^https:\/\//.test(lien),yt=ok&&/youtube\.com|youtu\.be/.test(lien);
+  const href=ok?(yt?lien+(lien.includes("?")?"&":"?")+"t="+p.t+"s":lien):"";
+  const img=p.image&&/^data:image\/jpeg;base64,/.test(p.image)?`<img src="${p.image}" alt="Image de la vidéo à ce moment">`:"";
+  const lab=`<div><b>▶ À ${tcTime(p.t)} dans la vidéo</b>${ok&&!yt?`<div class="small mute">Ouvre la vidéo et va à ${tcTime(p.t)}</div>`:""}</div>`;
+  return ok?`<a class="tc" href="${esc(href)}" target="_blank" rel="noopener">${img}${lab}</a>`:`<div class="tc">${img}${lab}</div>`}
 function fcCard(R){
   const f=R.fait||{},c=noteCol(f.note);
   const sp=f.sans_preuve&&!f.corrige?`<div class="small" style="color:var(--orange)">⚠ Aucune source précise n'a pu confirmer ce verdict : à prendre avec prudence.</div>`:"";
@@ -473,6 +481,7 @@ function render(d,id){
   html+=sec("✓","var(--accent)","Fact check",`${faits.length} faits`,faits.map(p=>`
     <details class="item"><summary><span class="n c-${noteCol(p.note)}">${p.note??"?"}</span><div><div class="t">${esc(p.titre_court)}</div><div class="v" style="color:${COL[noteCol(p.note)]}">${esc(p.verdict)}</div></div></summary>
     <div class="more"><div class="cite">« ${esc(p.citation)} »</div>
+    ${p.t!=null?tcCard(p,m.lien):""}
     ${badges(p)}
     <ul>${(p.explication||[]).map(x=>`<li>${esc(x)}</li>`).join("")}</ul>
     ${p.pourquoi?`<div class="proof" style="border-color:var(--accent)"><b>Pourquoi ce choix ?</b> ${esc(p.pourquoi)}</div>`:""}
