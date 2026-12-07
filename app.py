@@ -138,6 +138,33 @@ def compute_score(result: dict) -> dict:
 
 
 # ---------------------------------------------------------------- téléchargement
+def a_audio(path: Path) -> bool:
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_name",
+                            "-of", "csv=p=0", str(path)], capture_output=True, text=True, timeout=60)
+        return bool(r.stdout.strip())
+    except Exception:
+        return True  # en cas de doute on laisse la suite décider
+
+
+def ajouter_audio(url: str, video: Path, workdir: Path, opts: dict) -> Path:
+    import yt_dlp
+    o = dict(opts)
+    o["outtmpl"] = str(workdir / "son.%(ext)s")
+    o["format"] = "ba/bestaudio/worstaudio"
+    o.pop("merge_output_format", None)
+    with yt_dlp.YoutubeDL(o) as ydl:
+        ydl.extract_info(url, download=True)
+    sons = [f for f in workdir.glob("son.*") if f.suffix not in (".part", ".ytdl")]
+    if not sons:
+        raise RuntimeError("aucune piste audio séparée")
+    out = workdir / "video_son.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-i", str(sons[0]), "-map", "0:v:0",
+                    "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-shortest", str(out)],
+                   check=True, timeout=300)
+    return out
+
+
 def download(url: str, workdir: Path) -> tuple[Path, dict]:
     import yt_dlp
 
@@ -161,6 +188,16 @@ def download(url: str, workdir: Path) -> tuple[Path, dict]:
     files = [f for f in workdir.glob("video.*") if f.suffix not in (".part", ".ytdl")]
     if not files:
         raise RuntimeError("yt-dlp n'a produit aucun fichier")
+    fich = files[0]
+    if not a_audio(fich):  # Instagram renvoie parfois image et son séparés : on récupère le son à part
+        print("[audio] pas de piste audio ; formats : " + "; ".join(
+            f"{f.get('format_id')}/{f.get('ext')}/v={f.get('vcodec')}/a={f.get('acodec')}/{f.get('height')}"
+            for f in (info.get("formats") or [])[:20]), flush=True)
+        try:
+            fich = ajouter_audio(url, fich, workdir, opts)
+        except Exception as e_a:
+            print("[audio] récupération du son impossible : " + str(e_a)[:300], flush=True)
+    files = [fich]
     meta = {
         "auteur": info.get("uploader") or info.get("channel") or "",
         "compte": info.get("uploader_id") or info.get("channel_id") or "",
