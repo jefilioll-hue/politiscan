@@ -425,6 +425,9 @@ def rapport_principal(sujets: list, date: str, personnes: list) -> dict | None:
            if r.get("reference") and r.get("date")]
     if not res:
         return None
+    import time as _t
+    recents = [r for r in res if r.get("date", "") >= str(int(_t.strftime("%Y")) - 2)]
+    res = recents or res
     cible = mots(" ".join(sujets))
     # le texte dont le titre recoupe le plus les sujets de toutes les affirmations
     return max(res, key=lambda r: (r.get("date") == date[:10], len(cible & mots(r.get("titre", ""))), r.get("date", "")))
