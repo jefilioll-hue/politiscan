@@ -565,11 +565,11 @@ def recherche_google(citation: str, personnes: list, compteur=None) -> list:
             contents=PROMPT_GOOGLE.format(today=_t.strftime("%d/%m/%Y"), citation=citation[:400],
                                           personnes=", ".join(personnes) or "non précisées"),
             config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())]))
-        if compteur:
-            compteur(mois, 1)
+        gm = r.candidates[0].grounding_metadata if r.candidates else None
+        if compteur:  # compte les vraies requêtes Google lancées (une question peut en déclencher plusieurs)
+            compteur(mois, max(1, len(getattr(gm, "web_search_queries", None) or [])))
         texte = (r.text or "").strip()
         liens = []
-        gm = r.candidates[0].grounding_metadata if r.candidates else None
         for ch in (getattr(gm, "grounding_chunks", None) or [])[:5]:
             if ch.web and ch.web.uri:
                 liens.append({"titre": ch.web.title or "", "url": ch.web.uri})
