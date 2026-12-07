@@ -324,12 +324,17 @@ def _vie_publique(texte: str, n: int = 8) -> list:
                       follow_redirects=True, headers={"User-Agent": sources.UA, "Accept-Language": "fr-FR"})
         if r.status_code == 200:
             vus = set()
-            for href, inner in re.findall(r'<a[^>]+href="(/discours/\d+[^"#?]*)"[^>]*>(.*?)</a>', r.text, re.S):
+            motif = r'<a[^>]+href="(?:https://www\.vie-publique\.fr)?(/discours/\d+[^"#?]*)"[^>]*>(.*?)</a>'
+            for href, inner in re.findall(motif, r.text, re.S):
                 titre = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", inner)).strip()
                 if href in vus or len(titre) < 15:
                     continue
                 vus.add(href)
                 out.append({"titre": titre[:220], "url": "https://www.vie-publique.fr" + href, "extrait": ""})
+            if not out:
+                i = r.text.find("/discours/")
+                ETAT["erreurs"].append(f"vie-publique : 0 lien ({len(r.text)} car.) "
+                                       + r.text[max(0, i - 200):i + 200].replace("\n", " "))
         else:
             ETAT["erreurs"].append(f"vie-publique HTTP {r.status_code}")
     except Exception as e:
