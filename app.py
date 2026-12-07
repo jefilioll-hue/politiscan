@@ -1182,6 +1182,13 @@ def api_base(code: str = "", sync: int = 0, q: str = "", personnes: str = ""):
     return r
 
 
+@app.get("/api/insee")
+def api_insee(code: str = "", ids: str = ""):
+    check_code(code)
+    return {"series": sources.insee_series([i.strip() for i in ids.split(",") if i.strip()]),
+            "erreurs": sources.ERRORS[-3:]}
+
+
 @app.get("/api/personnalites")
 def api_personnalites(code: str = ""):
     check_code(code)

@@ -663,3 +663,33 @@ def recherche_google(citation: str, personnes: list, compteur=None) -> list:
             _GOOGLE_OFF["jusqu_a"] = _t.time() + 3600  # désactivé 1 h (quota ou facturation non activée)
         ERRORS.append("google : " + m[:160])
         return []
+
+
+# ---------------------------------------------------------------- 6. chiffres officiels de l'Insee (API BDM, gratuite)
+def insee_series(idbanks: list, n: int = 4) -> list:
+    """Dernières valeurs de séries Insee (API BDM SDMX, gratuite et sans clé), avec leur titre officiel."""
+    import xml.etree.ElementTree as ET
+    if not idbanks:
+        return []
+    clef = ("insee", tuple(idbanks), n)
+    if clef in _CACHE:
+        return _CACHE[clef]
+    try:
+        r = httpx.get("https://bdm.insee.fr/series/sdmx/data/SERIES_BDM/" + "+".join(idbanks),
+                      params={"lastNObservations": n}, timeout=20, headers={"User-Agent": UA})
+        if r.status_code != 200:
+            ERRORS.append(f"insee HTTP {r.status_code}")
+            return []
+        out = []
+        for s in ET.fromstring(r.content).iter():
+            if not s.tag.endswith("Series"):
+                continue
+            obs = [(o.get("TIME_PERIOD"), o.get("OBS_VALUE")) for o in s if o.tag.endswith("Obs")]
+            obs = sorted([o for o in obs if o[1] not in (None, "NaN")], reverse=True)
+            out.append({"idbank": s.get("IDBANK"), "titre": s.get("TITLE_FR") or "", "unite": s.get("UNIT_MEASURE") or "",
+                        "valeurs": obs})
+        _CACHE[clef] = out
+        return out
+    except Exception as e:
+        ERRORS.append("insee : " + str(e)[:120])
+        return []
