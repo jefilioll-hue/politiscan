@@ -617,6 +617,38 @@ def modele_google() -> str:
     return nom
 
 
+REPROCHE = re.compile(r"vot[ée]|vote|contre|refus|rejet|bloqu|s'oppos|abstien|abstenu|mais\b|pourtant|alors que|promet|veut|prétend", re.I)
+
+
+def raisons(citation: str, requete: str, personnes: list, max_pages: int = 2) -> list:
+    """Quand une affirmation reproche un vote ou un acte à une personne/un parti : cherche la raison
+    qu'ils ont donnée eux-mêmes (explication de vote, communiqué, interview). Ne sert jamais à noter."""
+    if not personnes or not REPROCHE.search(citation):
+        return []
+    sujet = " ".join((requete or citation).split()[:12])
+    q = f"{personnes[0]} explique pourquoi vote contre justification explication de vote {sujet}"
+    cible = mots(citation + " " + " ".join(personnes[:2])) | {"explique", "justifie", "raison", "estime", "considère", "dénonce"}
+    cands = recherche(q, n=6, officiel=True) + recherche(q, n=6)
+    vus, choisis = set(), []
+    for c in cands:
+        if c["url"] in vus or "news.google.com" in c["url"]:
+            continue
+        vus.add(c["url"])
+        pert = len(cible & mots(c["titre"] + " " + c["extrait"]))
+        if pert >= 3:
+            choisis.append((fiabilite(c["url"]) * 10 + pert, c))
+    choisis = [c for _, c in sorted(choisis, key=lambda x: -x[0])[:max_pages]]
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        textes = list(ex.map(lambda c: lire_page(c["url"]), choisis))
+    out = []
+    for c, t in zip(choisis, textes):
+        ps = passages(t, cible, n=2, taille=500) if t else []
+        texte = " […] ".join(ps) if ps else c["extrait"][:400]
+        if texte:
+            out.append({"titre": c["titre"], "url": c["url"], "type": "raison", "texte": texte})
+    return out
+
+
 def recherche_google(citation: str, personnes: list, compteur=None) -> list:
     """Une requête Gemini avec l'outil Google Search ; renvoie la synthèse sourcée comme preuve."""
     import time as _t

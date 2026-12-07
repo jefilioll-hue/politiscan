@@ -690,6 +690,7 @@ Contexte (début de la transcription) : « {transcript} »
 Affirmations factuelles à juger, chacune avec ses PREUVES numérotées :
 - [M..] = mémoire de l'application (faits déjà vérifiés) ; [C..] = CORRECTION HUMAINE, prioritaire sur tout le reste
 - [F..] = fact-check publié par un média ; [V..] = vote officiel nominatif (qui a voté quoi) ;
+  [R..] = RAISON donnée publiquement par la personne ou le parti visé (sert UNIQUEMENT au champ "pourquoi", jamais au verdict) ;
   [O..] = source officielle ; [G..] = synthèse d'une recherche Google avec ses sources ; [W..] = article ou page web
 - Un vote [V..] ne prouve une affirmation que s'il porte bien sur le même texte (sujet et date proches) ;
   sinon ignore-le.
@@ -715,7 +716,7 @@ Règles :
 - Tu notes l'exactitude des phrases, jamais la personne.
 - Dans "explication", ne cite jamais les codes (M1, G6, V3…) : écris « la source », « le vote officiel », etc.
 - "pourquoi" : si l'affirmation reproche un vote ou une action à une personne ou un parti, la raison que CETTE
-  personne ou ce parti a donnée publiquement (ex : « Le RN dit que la hausse du SMIC pèserait sur les petites
+  personne ou ce parti a donnée publiquement (utilise en priorité les preuves [R..]) (ex : « Le RN dit que la hausse du SMIC pèserait sur les petites
   entreprises »), en 1 à 2 phrases, avec qui l'a dit, UNIQUEMENT si une preuve la rapporte. Sinon vide.
 - "correction" : si le fait n'est pas exact, la vérité en 12 mots maximum, simple et directe
   (ex : « Il a voté pour, pas contre », « Le chômage est à 7,4 %, pas 10 % »). Vide si le fait est exact ou invérifiable.
@@ -888,6 +889,11 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             if not any(x["type"] == "factcheck" for x in pr):
                 _maj_phrase(jid, i, detail="Recherche Google en cours…")
                 pr = pr + sources.recherche_google(p.get("citation", ""), noms, compteur=memoire.compter)
+        try:  # la raison que la personne visée a donnée (pour ne pas laisser un reproche sans l'explication)
+            _maj_phrase(jid, i, detail="Recherche de l'explication donnée par la personne visée…")
+            pr += sources.raisons(p.get("citation", ""), p.get("requete", ""), p["personnes"])
+        except Exception as e:
+            log(jid, "raisons : " + str(e)[:150])
         tv = [x["titre"][:70] for x in pr if x["type"] == "vote"][:4]
         if vote or tv:
             log(jid, f"fait {i} vote={vote} -> {tv}")
@@ -917,7 +923,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     log(jid, f"preuves : {dict(types)} ; erreurs : {sources.ERRORS[-4:]}")
     sources.ERRORS.clear()
 
-    prefixe = {"memoire": "M", "correction": "C", "factcheck": "F", "vote": "V", "officiel": "O", "google": "G", "web": "W"}
+    prefixe = {"memoire": "M", "correction": "C", "factcheck": "F", "vote": "V", "officiel": "O", "google": "G", "web": "W", "raison": "R"}
     lignes = {}
     for i in faits_idx:
         txt = f"[{i}] « {phrases[i].get('citation', '')} »"
@@ -1018,9 +1024,9 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             # verdict sans preuve recopiée d'une source : on ne le présente pas comme établi
             p["sans_preuve"] = True
         def sans_codes(t):  # les codes internes (G6, V12…) ne veulent rien dire pour l'utilisateur
-            t = re.sub(r"\s*[\[(]\s*[MCFVOGWP]\d+(?:\s*,\s*[MCFVOGWP]\d+)*\s*[\])]", "", t)
-            t = re.sub(r"\b(?:la |les )?preuves? [MCFVOGWP]\d+\b", "la source", t, flags=re.I)
-            return re.sub(r"\b[MCFVOGWP]\d+\b", "la source", t)
+            t = re.sub(r"\s*[\[(]\s*[MCFVOGWPR]\d+(?:\s*,\s*[MCFVOGWPR]\d+)*\s*[\])]", "", t)
+            t = re.sub(r"\b(?:la |les )?preuves? [MCFVOGWPR]\d+\b", "la source", t, flags=re.I)
+            return re.sub(r"\b[MCFVOGWPR]\d+\b", "la source", t)
         p.update(note=note, verdict=verdict, explication=[sans_codes(e) for e in strs(x.get("explication"))],
                  correction=str(x.get("correction") or "").strip()[:140],
                  pourquoi=str(x.get("pourquoi") or "").strip()[:400],
@@ -1115,7 +1121,7 @@ def verifier_info(texte: str, jid: str) -> dict:
             except Exception as e:
                 log(jid, "google : " + str(e)[:150])
     pool, txt = {}, f"[0] « {texte} »"
-    prefixe = {"memoire": "M", "correction": "C", "factcheck": "F", "vote": "V", "officiel": "O", "google": "G", "web": "W"}
+    prefixe = {"memoire": "M", "correction": "C", "factcheck": "F", "vote": "V", "officiel": "O", "google": "G", "web": "W", "raison": "R"}
     for pv in pr:
         code = prefixe.get(pv.get("type"), "W") + str(len(pool) + 1)
         pool[code] = pv
@@ -1140,9 +1146,9 @@ def verifier_info(texte: str, jid: str) -> dict:
         return out
 
     def sans_codes(t):
-        t = re.sub(r"\s*[\[(]\s*[MCFVOGWP]\d+(?:\s*,\s*[MCFVOGWP]\d+)*\s*[\])]", "", t)
-        t = re.sub(r"\b(?:la |les )?preuves? [MCFVOGWP]\d+\b", "la source", t, flags=re.I)
-        return re.sub(r"\b[MCFVOGWP]\d+\b", "la source", t)
+        t = re.sub(r"\s*[\[(]\s*[MCFVOGWPR]\d+(?:\s*,\s*[MCFVOGWPR]\d+)*\s*[\])]", "", t)
+        t = re.sub(r"\b(?:la |les )?preuves? [MCFVOGWPR]\d+\b", "la source", t, flags=re.I)
+        return re.sub(r"\b[MCFVOGWPR]\d+\b", "la source", t)
     verdict = str(x.get("verdict") or "Invérifiable")
     if verdict.lower().startswith("opinion"):
         return {"factcheck": True, "affirmation": texte, "memoire_retrouves": len(hits), "ajoute": 0,
