@@ -870,8 +870,9 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         if parle_vote:  # la mémoire ne sert pas de preuve pour un vote, sauf correction humaine
             hits = [h for h in hits if h.get("origine") == "correction"]
             pr = [x for x in pr if x["type"] == "correction"]
+        texte_p = p.get("citation", "") + " " + p.get("titre_court", "")
         forte = any(h.get("origine") == "correction" for h in hits) or (
-            any(h.get("preuve") for h in hits) and not parle_vote)
+            any(h.get("preuve") and memoire_proche(h, texte_p) for h in hits) and not parle_vote)
         if forte:
             _maj_phrase(jid, i, detail="Déjà vérifié : on réutilise la mémoire (sans Google)")
         if not forte:
@@ -1084,6 +1085,12 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     return base
 
 
+def memoire_proche(h: dict, texte: str, seuil: float = 0.7) -> bool:
+    """Le fait en mémoire dit-il (presque) la même chose que l'affirmation ? Sinon on cherche quand même ailleurs."""
+    m1, m2 = sources.mots(texte), sources.mots(h.get("affirmation", ""))
+    return bool(m1) and len(m1 & m2) / len(m1) >= seuil
+
+
 def verifier_info(texte: str, jid: str) -> dict:
     """Fact Check d'une seule affirmation (sans vidéo) : mémoire, sources officielles, web, Google, puis verdict."""
     texte = re.sub(r"\s+", " ", texte or "").strip()[:600]
@@ -1100,7 +1107,7 @@ def verifier_info(texte: str, jid: str) -> dict:
                    "type": "correction" if h.get("origine") == "correction" else "memoire",
                    "texte": f"Déjà vérifié le {h['date']} : « {h['affirmation']} » → {h['verdict']} ({h['note']}/10). "
                             f"{h.get('preuve') or ' '.join(h['explication'])}"})
-    forte = any(h.get("origine") == "correction" or h.get("preuve") for h in hits)
+    forte = any(h.get("origine") == "correction" or (h.get("preuve") and memoire_proche(h, texte)) for h in hits)
     if forte:
         set_job(jid, step="Déjà vérifié : on réutilise la mémoire", progress=45)
     else:
@@ -1128,6 +1135,8 @@ def verifier_info(texte: str, jid: str) -> dict:
         txt += f"\n   {code} ({sources.domaine(pv.get('url', '')) or 'mémoire'}) : {pv['titre'][:120]} — {pv['texte'][:1400]}"
     if not pr:
         txt += "\n   (aucune preuve trouvée)"
+    log(jid, f"fact check : {len(pr)} preuves, mémoire proche={forte} ; erreurs : {sources.ERRORS[-3:]}")
+    sources.ERRORS.clear()
     set_job(jid, step="Lecture des preuves et notation", progress=75)
     v = llm_json(PROMPT_FAITS.format(today=time.strftime("%d/%m/%Y"),
                                      meta="Vérification d'une affirmation isolée, sans vidéo.",
