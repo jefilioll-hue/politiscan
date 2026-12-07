@@ -545,11 +545,14 @@ Règles :
 - Une correction humaine [C..] ou un fact-check [F..] sur la même affirmation l'emporte.
 - Une phrase imprécise mais globalement juste n'est pas fausse : note-la Approximatif ou Globalement exact.
 - Tu notes l'exactitude des phrases, jamais la personne.
+- "pourquoi" : si l'affirmation reproche un vote ou une action à une personne ou un parti, la raison que CETTE
+  personne ou ce parti a donnée publiquement (ex : « Le RN dit que la hausse du SMIC pèserait sur les petites
+  entreprises »), en 1 à 2 phrases, avec qui l'a dit, UNIQUEMENT si une preuve la rapporte. Sinon vide.
 - "correction" : si le fait n'est pas exact, la vérité en 12 mots maximum, simple et directe
   (ex : « Il a voté pour, pas contre », « Le chômage est à 7,4 %, pas 10 % »). Vide si le fait est exact ou invérifiable.
 
 Réponds uniquement en JSON :
-{{"faits": [{{"index": 0, "verdict": "...", "note": 7, "explication": ["1 à 3 phrases claires"], "correction": "",
+{{"faits": [{{"index": 0, "verdict": "...", "note": 7, "explication": ["1 à 3 phrases claires"], "correction": "", "pourquoi": "",
   "preuve": "extrait recopié mot pour mot", "source": "O2", "autres_sources": ["W3"]}}]}}"""
 
 PROMPT_CONTEXTE = """Tu analyses une vidéo politique française pour une application neutre.
@@ -616,7 +619,8 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                 pass
     if len(transcript) < 15:
         raise RuntimeError("Aucune parole détectée dans la vidéo.")
-    meta_txt = json.dumps({k: v for k, v in meta.items() if v and k != "lien"}, ensure_ascii=False)[:1500]
+    meta_txt = json.dumps({k: v for k, v in meta.items() if v and k not in ("lien", "miniature")},
+                          ensure_ascii=False)[:1500]
 
     set_job(jid, step="Repérage des affirmations", progress=30)
     partiel(jid, transcription=transcript[:600])
@@ -828,6 +832,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             p["sans_preuve"] = True
         p.update(note=note, verdict=verdict, explication=strs(x.get("explication")),
                  correction=str(x.get("correction") or "").strip()[:140],
+                 pourquoi=str(x.get("pourquoi") or "").strip()[:400],
                  preuve=preuve if ok else "", preuve_source=(src([code]) or [None])[0] if ok else None,
                  sources=src([code] + strs(x.get("autres_sources"))),
                  type_source=pool.get(code, {}).get("type", ""))
@@ -906,6 +911,14 @@ def run_job(jid: str, url: str | None = None, upload_path: Path | None = None, m
         else:
             set_job(jid, status="running", step="Vidéo reçue", progress=10)
             video = upload_path
+        try:  # miniature de la vidéo (image extraite par ffmpeg, gratuite)
+            mini = workdir / "mini.jpg"
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", "1", "-i", str(video), "-frames:v", "1",
+                            "-vf", "scale=360:-2", "-q:v", "6", str(mini)], check=True, timeout=60)
+            import base64
+            meta["miniature"] = "data:image/jpeg;base64," + base64.b64encode(mini.read_bytes()).decode()
+        except Exception as e:
+            log(jid, "miniature : " + str(e)[:150])
         data = analyse(video, meta, jid)
         data["meta"] = meta
         if data.get("politique") is False:

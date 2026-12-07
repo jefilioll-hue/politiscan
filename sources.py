@@ -582,8 +582,10 @@ PROMPT_GOOGLE = """Date du jour : {today}. Fais une recherche Google pour vérif
 politique française : « {citation} » (personnes concernées : {personnes}).
 Réponds en français, en 3 à 6 phrases strictement factuelles : ce que disent les sources fiables (institutions,
 votes officiels, statistiques publiques, grands médias, fact-checkeurs), avec les chiffres, dates, résultats de vote
-et positions exactes. Nomme la source de chaque fait. Ne donne PAS de verdict. Si les sources ne permettent pas de
-trancher, dis-le clairement."""
+et positions exactes. Nomme la source de chaque fait. Si l'affirmation reproche un vote ou une action à une personne
+ou à un parti, ajoute la raison que cette personne ou ce parti a donnée publiquement (déclaration, explication de vote,
+communiqué), avec qui l'a dit et où. Ne donne PAS de verdict. Si les sources ne permettent pas de trancher, dis-le
+clairement."""
 
 
 _GMOD = {"nom": None}
