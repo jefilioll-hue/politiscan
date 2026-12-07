@@ -972,6 +972,26 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     juger(paquets)
     set_job(jid, progress=88)
 
+    # ---- l'IA a parfois oublié des faits (ex : 1 verdict reçu pour 3) ou conclu « invérifiable » malgré des preuves :
+    # on rejuge ces faits un par un (prompt court), sans jamais écraser un verdict déjà valable
+    def invalide(i):
+        v = verdicts.get(i)
+        return not v or str(v.get("verdict", "")).lower().startswith("invérifiable")
+    a_rejuger = [i for i in faits_idx if invalide(i) and any(
+        pv.get("type") in ("officiel", "vote", "factcheck", "google", "web", "correction") for pv in preuves_par.get(i, []))][:6]
+    if a_rejuger:
+        anciens = {i: verdicts.get(i) for i in a_rejuger}
+        for i in a_rejuger:
+            verdicts.pop(i, None)
+        juger([[i] for i in a_rejuger])
+        for i in a_rejuger:
+            if invalide(i):
+                if anciens[i]:
+                    verdicts[i] = anciens[i]
+                else:
+                    verdicts.pop(i, None)
+        log(jid, f"re-jugement individuel : {sum(1 for i in a_rejuger if not invalide(i))}/{len(a_rejuger)} faits tranchés")
+
     # ---- 2e passe : chaque fait resté invérifiable a droit à une recherche Google, puis on rejuge
     restants = [i for i in faits_idx if not verdicts.get(i) or
                 str(verdicts[i].get("verdict", "")).lower().startswith("invérifiable")]
