@@ -17,6 +17,7 @@ import threading
 import time
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
@@ -34,6 +35,10 @@ LOCK = threading.Lock()
 def check_code(code: str):
     if ACCESS_CODE and not secrets.compare_digest(code or "", ACCESS_CODE):
         raise HTTPException(403, "Code d'accès incorrect.")
+
+
+def log(jid, msg):
+    print(f"[scan {jid}] {msg}", flush=True)
 
 
 def set_job(jid, **kw):
@@ -122,6 +127,47 @@ def download(url: str, workdir: Path) -> tuple[Path, dict]:
     return files[0], meta
 
 
+UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 "
+      "(KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1")
+
+
+def download_instagram_embed(url: str, workdir: Path) -> tuple[Path, dict]:
+    """Secours : page « embed » publique d'Instagram, qui contient souvent le lien direct de la vidéo."""
+    m = re.search(r"instagram\.com/(?:[^/]+/)?(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)", url)
+    if not m:
+        raise RuntimeError("pas un lien Instagram")
+    code = m.group(1)
+    last = ""
+    for page in (f"https://www.instagram.com/reel/{code}/embed/captioned/",
+                 f"https://www.instagram.com/p/{code}/embed/captioned/"):
+        r = httpx.get(page, headers={"User-Agent": UA, "Accept-Language": "fr-FR,fr;q=0.9"},
+                      follow_redirects=True, timeout=30)
+        html = r.text
+        vid = None
+        for pat in (r'"video_url"\s*:\s*"([^"]+)"', r'\\"video_url\\"\s*:\s*\\"([^"\\]+)',
+                    r'<video[^>]+src="([^"]+)"', r'"contentUrl"\s*:\s*"([^"]+)"'):
+            mm = re.search(pat, html)
+            if mm:
+                vid = mm.group(1)
+                break
+        if vid:
+            vid = json.loads('"' + vid.replace('"', '\\"') + '"') if "\\u" in vid or "\\/" in vid else vid
+            vid = vid.replace("&amp;", "&")
+            out = workdir / "video.mp4"
+            with httpx.stream("GET", vid, headers={"User-Agent": UA}, follow_redirects=True, timeout=120) as resp:
+                resp.raise_for_status()
+                with out.open("wb") as fh:
+                    for chunk in resp.iter_bytes():
+                        fh.write(chunk)
+            cap = re.search(r'class="Caption"[^>]*>(.*?)</div>', html, re.S)
+            user = re.search(r'class="UsernameText"[^>]*>([^<]+)<', html)
+            meta = {"compte": user.group(1).strip() if user else "", "plateforme": "Instagram",
+                    "legende": re.sub(r"<[^>]+>", " ", cap.group(1))[:1500].strip() if cap else "", "lien": url}
+            return out, meta
+        last = f"HTTP {r.status_code}, pas de vidéo dans la page embed"
+    raise RuntimeError(last)
+
+
 def shrink(path: Path) -> Path:
     """Réduit les grosses vidéos (enregistrements d'écran) avant l'envoi à Gemini."""
     if path.stat().st_size < 40 * 1024 * 1024:
@@ -142,8 +188,6 @@ def shrink(path: Path) -> Path:
 # Étape 3 : recherche web gratuite (DuckDuckGo + Wikipédia)
 # Étape 4 : verdicts sourcés (LLM)
 # Chaque appel LLM essaie les fournisseurs dans l'ordre et passe au suivant si le quota est atteint.
-import httpx
-
 GROQ_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_MODELS = [m.strip() for m in os.environ.get(
@@ -415,9 +459,17 @@ def run_job(jid: str, url: str | None = None, upload_path: Path | None = None, m
                 video, meta = download(url, workdir)
             except Exception as e:
                 msg = str(e)
+                log(jid, "yt-dlp a échoué : " + msg[:500])
                 if "trop_longue" in msg:
                     raise RuntimeError(f"Vidéo trop longue (maximum {MAX_SECONDS // 60} minutes).")
-                raise RuntimeError("BLOQUE:" + msg[:300])
+                if "instagram.com" not in url:
+                    raise RuntimeError("BLOQUE:" + msg[:300])
+                set_job(jid, step="Récupération de la vidéo (seconde méthode)")
+                try:
+                    video, meta = download_instagram_embed(url, workdir)
+                except Exception as e2:
+                    log(jid, "embed a échoué : " + str(e2)[:500])
+                    raise RuntimeError("BLOQUE:" + msg[:200] + " | embed : " + str(e2)[:150])
         else:
             video = upload_path
         data = analyse(video, meta, jid)
@@ -428,6 +480,7 @@ def run_job(jid: str, url: str | None = None, upload_path: Path | None = None, m
         set_job(jid, status="done", step="Terminé", result=compute_score(data))
     except Exception as e:
         msg = str(e)
+        log(jid, "ERREUR : " + msg[:800])
         blocked = msg.startswith("BLOQUE:")
         set_job(jid, status="error", blocked=blocked,
                 error=("Instagram (ou la plateforme) a refusé de donner la vidéo au serveur."

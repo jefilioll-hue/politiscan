@@ -65,6 +65,7 @@ label{font-weight:600;display:block;margin-bottom:6px}
 <section id="err" class="card stack" hidden>
   <h2>Le scan n'a pas abouti</h2>
   <p id="errmsg" style="margin:0"></p>
+  <p id="errdetail" class="small mute" style="margin:0;word-break:break-word"></p>
   <div id="errblock" class="stack" hidden>
     <p class="small mute" style="margin:0">Solution : envoie le fichier vidéo à la place du lien. Dans Instagram, enregistre le reel (bouton ⋯ puis Télécharger, quand c'est proposé) ou fais un enregistrement d'écran, puis partage-le avec le raccourci « Analyser » ou envoie-le depuis l'accueil.</p>
   </div>
@@ -158,7 +159,7 @@ async function poll(id){
     const r=await fetch("/api/job/"+encodeURIComponent(id)).catch(()=>null);
     const j=r?await r.json().catch(()=>null):null;
     if(!j||j.status==="missing"){$("#errmsg").textContent="Ce scan n'existe plus (le serveur a redémarré). Relance-le.";show("err");return}
-    if(j.status==="error"){$("#errmsg").textContent=j.error;$("#errblock").hidden=!j.blocked;show("err");return}
+    if(j.status==="error"){$("#errmsg").textContent=j.error;$("#errdetail").textContent=j.detail||"";$("#errblock").hidden=!j.blocked;show("err");return}
     if(j.status==="done"){render(j.result,id);return}
     $("#step").textContent=j.step||"Analyse en cours";
     await new Promise(r=>setTimeout(r,2500));
