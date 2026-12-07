@@ -174,8 +174,9 @@ def _cache(cle, fn):
         if cle in _CACHE:
             return _CACHE[cle]
     val = fn()
-    with _CACHE_LOCK:
-        _CACHE[cle] = val
+    if val:  # on ne garde pas les échecs en cache
+        with _CACHE_LOCK:
+            _CACHE[cle] = val
     return val
 
 
@@ -221,6 +222,32 @@ def releve_seance(date: str) -> list:
     return _cache(("rcv", date), charger)
 
 
+def rapport_docx(typ: str, legis: str, annee: str, num: str) -> str:
+    """Texte du rapport depuis le portail Open Data du Parlement européen (fichier Word, sans protection anti-robot)."""
+    doc_id = f"{typ}-{legis}-{annee}-{num}"
+    url = f"https://data.europarl.europa.eu/distribution/reds_iPlRp/{doc_id}/{doc_id}_fr.docx"
+    try:
+        r = httpx.get(url, timeout=40, follow_redirects=True, headers={"User-Agent": "PolitiScan/1.0"})
+        if r.status_code != 200:
+            ERRORS.append(f"docx {doc_id} HTTP {r.status_code}")
+            return ""
+        import io
+        import zipfile
+        import xml.etree.ElementTree as ET
+        W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+        xml = zipfile.ZipFile(io.BytesIO(r.content)).read("word/document.xml")
+        lignes = []
+        for p in ET.fromstring(xml).iter(W + "p"):  # paragraphes, y compris dans les tableaux, dans l'ordre
+            t = "".join((e.text or "") if e.tag == W + "t" else ("\t" if e.tag == W + "tab" else "")
+                        for e in p.iter() if e.tag in (W + "t", W + "tab"))
+            if t.strip():
+                lignes.append(t.replace("\t", " ").strip())
+        return "\n".join(lignes)
+    except Exception as e:
+        ERRORS.append(f"docx {doc_id} : " + str(e)[:120])
+        return ""
+
+
 def paragraphes_rapport(reference: str) -> dict:
     """Texte des paragraphes (« 12 ») et considérants (« B ») d'un rapport A10-xxxx/AAAA, en français."""
     m = re.match(r"([AB])(\d+)-(\d+)/(\d{4})", reference or "")
@@ -229,7 +256,7 @@ def paragraphes_rapport(reference: str) -> dict:
     url = f"https://www.europarl.europa.eu/doceo/document/{m.group(1)}-{m.group(2)}-{m.group(4)}-{m.group(3)}_FR.html"
 
     def charger():
-        texte = lire_page(url, secours=True)
+        texte = rapport_docx(m.group(1), m.group(2), m.group(4), m.group(3)) or lire_page(url, secours=True)
         if not texte:
             ERRORS.append(f"rapport {reference} illisible")
             return {}
