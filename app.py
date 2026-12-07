@@ -656,6 +656,15 @@ Découpe le propos en 5 à 12 phrases-clés et classe chacune :
 - "fait" : affirmation vérifiable (chiffre, date, événement, citation, loi…)
 - "opinion" : jugement, prédiction ou valeur
 - "hors_note" : liaison, appel à s'abonner…
+RÈGLES DE CLASSEMENT (importantes) :
+- Une phrase qui mélange fait et jugement doit être DÉCOUPÉE en phrases séparées : la partie vérifiable en
+  "fait" (ex : « le programme du RN prévoit une préférence nationale »), la partie jugement en "opinion".
+- Toute qualification morale ou politique est une "opinion", jamais un "fait" : « raciste », « fasciste »,
+  « xénophobe », « d'extrême droite / d'extrême gauche » employé comme étiquette, « dangereux », « scandaleux »,
+  « honteux », « mensonger » au sens large, « incompétent », « démocratique ». Ces jugements ne se vérifient
+  pas comme un chiffre ou un vote et ne doivent recevoir aucune note.
+- Reste un "fait" : un chiffre, une date, un vote, une loi, une citation exacte, une condamnation judiciaire,
+  une mesure précise d'un programme.
 Pour chaque fait et chaque opinion, écris une requête de recherche web courte et précise en français
 (mots-clés, année, source probable) pour la vérifier.
 Identifie aussi la grande question politique de la vidéo, et l'orientation politique du message de la vidéo :
@@ -697,6 +706,10 @@ Règles :
 - Tu DOIS recopier dans "preuve" un extrait mot pour mot (10 à 40 mots) d'UNE preuve qui justifie ton verdict,
   et donner son code dans "source". Si aucune preuve ne permet de trancher, verdict "Invérifiable", note null,
   preuve vide. N'invente jamais de chiffre, de date ou de citation.
+- Si l'affirmation est un jugement de valeur ou une étiquette morale (« raciste », « fasciste », « honteux »,
+  « dangereux »…) et non un fait vérifiable : verdict "Opinion", note null, preuve vide. Dans "explication",
+  indique en 1 à 2 phrases que c'est un jugement débattu, et résume les positions des deux camps si les preuves
+  le permettent. Ne juge jamais un jugement de valeur Exact ou Inexact.
 - Une correction humaine [C..] ou un fact-check [F..] sur la même affirmation l'emporte.
 - Une phrase imprécise mais globalement juste n'est pas fausse : note-la Approximatif ou Globalement exact.
 - Tu notes l'exactitude des phrases, jamais la personne.
@@ -1131,6 +1144,14 @@ def verifier_info(texte: str, jid: str) -> dict:
         t = re.sub(r"\b(?:la |les )?preuves? [MCFVOGWP]\d+\b", "la source", t, flags=re.I)
         return re.sub(r"\b[MCFVOGWP]\d+\b", "la source", t)
     verdict = str(x.get("verdict") or "Invérifiable")
+    if verdict.lower().startswith("opinion"):
+        return {"factcheck": True, "affirmation": texte, "memoire_retrouves": len(hits), "ajoute": 0,
+                "fait": {"type": "opinion", "citation": texte, "titre_court": texte[:70], "personnes": [],
+                         "verdict": "Opinion (non notée)", "note": None,
+                         "explication": [sans_codes(e) for e in strs(x.get("explication"))] or
+                                        ["Ceci est un jugement de valeur : il ne se vérifie pas comme un fait et n'a pas de note."],
+                         "correction": "", "pourquoi": "", "preuve": "", "sans_preuve": False,
+                         "sources": src([str(x.get("source") or "")] + strs(x.get("autres_sources"))), "type_source": ""}}
     inv = verdict.lower().startswith("invérifiable")
     code = str(x.get("source") or "").strip("[] ")
     preuve = str(x.get("preuve") or "").strip()

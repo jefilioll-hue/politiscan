@@ -248,7 +248,7 @@ function fcCard(R){
     ${(f.explication||[]).map(e=>`<p style="margin:0">${esc(e)}</p>`).join("")}
     ${f.pourquoi?`<div class="small"><b>Pourquoi :</b> ${esc(f.pourquoi)}</div>`:""}
     ${sp}${srcList(f.sources)}
-    <div class="small mute">${R.ajoute?"✓ Ajouté à la base : il servira aux prochaines vérifications.":"Non ajouté à la base (pas de source citée)."}${R.memoire_retrouves?` · ${R.memoire_retrouves} fait(s) déjà connu(s) utilisé(s)`:""}</div>
+    <div class="small mute">${f.type==="opinion"?"Jugement de valeur : non noté, non ajouté à la base.":R.ajoute?"✓ Ajouté à la base : il servira aux prochaines vérifications.":"Non ajouté à la base (pas de source citée)."}${R.memoire_retrouves?` · ${R.memoire_retrouves} fait(s) déjà connu(s) utilisé(s)`:""}</div>
   </div>`}
 /* ---------- accueil ---------- */
 async function home(){
