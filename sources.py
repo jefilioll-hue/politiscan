@@ -82,44 +82,121 @@ def factchecks(query: str, n: int = 3) -> list:
 EUROPE = re.compile(r"europ|eurod[eé]put|strasbourg|bruxelles|parlement europ", re.I)
 
 
-def votes_europeens(sujet_en: str, personnes: list, date: str = "", n: int = 4) -> list:
-    """Votes par appel nominal (HowTheyVote.eu, intitulés en anglais) et position des personnes citées."""
-    if not sujet_en:
-        return []
-    out = []
+_VOTES = {"t": 0.0, "liste": []}
+LIB = {"FOR": "POUR", "AGAINST": "CONTRE", "ABSTENTION": "ABSTENTION", "DID_NOT_VOTE": "n'a pas voté"}
+
+
+def _liste_votes(jusqu_a: str = "") -> list:
+    """Liste des votes, du plus récent au plus ancien, mise en cache 6 h. Remonte jusqu'à la date demandée."""
+    import time as _t
+    liste = _VOTES["liste"]
+    trop_vieux = _t.time() - _VOTES["t"] > 6 * 3600
+    plus_ancien = min((v["date"] for v in liste), default="9999")
+    if liste and not trop_vieux and (not jusqu_a or plus_ancien <= jusqu_a):
+        return liste
+    liste, page = [], 1
+    while page <= 40:
+        try:
+            r = httpx.get("https://howtheyvote.eu/api/votes", timeout=20, headers={"User-Agent": UA},
+                          params={"page": page, "page_size": 100})
+            d = r.json()
+        except Exception as e:
+            ERRORS.append("howtheyvote liste : " + str(e)[:100])
+            break
+        for v in d.get("results", []):
+            liste.append({"id": v.get("id"), "date": (v.get("timestamp") or "")[:10],
+                          "titre": v.get("display_title") or "",
+                          "detail": " ".join(str(v.get(k) or "") for k in ("description", "amendment_subject", "reference"))})
+        if not d.get("has_next") or not liste:
+            break
+        if jusqu_a and min(x["date"] for x in liste) < jusqu_a:
+            break
+        if not jusqu_a and page >= 3:
+            break
+        page += 1
+    if liste:
+        _VOTES.update(t=_t.time(), liste=liste)
+    return liste
+
+
+def _decaler(date: str, jours: int) -> str:
+    import datetime as dt
     try:
-        r = httpx.get("https://howtheyvote.eu/api/votes/search", timeout=15, headers={"User-Agent": UA},
-                      params={"q": sujet_en[:150], "page_size": 10})
-        if r.status_code != 200:
-            ERRORS.append(f"howtheyvote HTTP {r.status_code}")
-            return []
-        res = r.json().get("results") or []
-        if date:  # les votes à la date annoncée d'abord
-            res.sort(key=lambda v: 0 if (v.get("timestamp") or "")[:10] == date[:10] else 1)
-        noms = [norm(p).split()[-1] for p in personnes if p and len(p.split()) >= 2]
-        LIB = {"FOR": "POUR", "AGAINST": "CONTRE", "ABSTENTION": "ABSTENTION", "DID_NOT_VOTE": "ne pas voter"}
-        for v in res[:n]:
-            vid = v.get("id")
-            d = httpx.get(f"https://howtheyvote.eu/api/votes/{vid}", timeout=15, headers={"User-Agent": UA}).json()
-            pos = []
-            for mv in d.get("member_votes", []):
-                m = mv.get("member", {})
-                if norm(m.get("last_name", "")) in noms:
-                    pos.append(f"{m.get('first_name', '')} {m.get('last_name', '')} a voté "
-                               f"{LIB.get(mv.get('position'), mv.get('position'))}")
-            st = d.get("stats", {}).get("total", {})
-            jour = (d.get("timestamp") or "")[:10]
-            titre = d.get("display_title") or v.get("display_title", "")
-            out.append({"titre": f"Parlement européen, vote du {jour} : {titre}",
-                        "url": f"https://howtheyvote.eu/votes/{vid}", "type": "vote",
-                        "texte": f"Vote officiel du {jour} sur « {titre} » "
-                                 f"({d.get('description') or d.get('reference') or ''}). "
-                                 f"Résultat : {d.get('result', '?')} ({st.get('FOR', '?')} pour, "
-                                 f"{st.get('AGAINST', '?')} contre, {st.get('ABSTENTION', '?')} abstentions). "
-                                 + ("; ".join(pos) + "." if pos else "Les personnes citées n'apparaissent pas dans ce vote.")})
+        return (dt.date.fromisoformat(date[:10]) + dt.timedelta(days=jours)).isoformat()
+    except ValueError:
+        return ""
+
+
+def _texte_vote(vid, personnes: list) -> dict | None:
+    try:
+        d = httpx.get(f"https://howtheyvote.eu/api/votes/{vid}", timeout=20, headers={"User-Agent": UA}).json()
     except Exception as e:
-        ERRORS.append("howtheyvote : " + str(e)[:120])
-    return out
+        ERRORS.append("howtheyvote vote : " + str(e)[:100])
+        return None
+    noms = {norm(p).split()[-1] for p in personnes if p and len(p.split()) >= 2}
+    partis = {norm(p) for p in personnes if p and len(p.split()) == 1}  # « RN », « LFI »…
+    pos, par_parti = [], {}
+    for mv in d.get("member_votes", []):
+        m = mv.get("member", {})
+        lab = LIB.get(mv.get("position"), mv.get("position"))
+        if norm(m.get("last_name", "")) in noms:
+            pos.append(f"{m.get('first_name', '')} {m.get('last_name', '')} "
+                       f"({(m.get('national_party') or {}).get('short_label', '')}) a voté {lab}")
+        np_ = m.get("national_party") or {}
+        if partis & {norm(np_.get("short_label", "")), norm(np_.get("label", ""))}:
+            par_parti.setdefault(np_.get("short_label", ""), {}).setdefault(lab, 0)
+            par_parti[np_.get("short_label", "")][lab] += 1
+    st = (d.get("stats") or {}).get("total", {})
+    jour = (d.get("timestamp") or "")[:10]
+    titre = d.get("display_title") or ""
+    amend = (f" Amendement n° {d.get('amendment_number')} : {d.get('amendment_subject')}."
+             if d.get("amendment_number") else (" Vote sur l'ensemble du texte." if d.get("is_main") else ""))
+    partis_txt = " ".join(f"Élus {k} : " + ", ".join(f"{n} {lab}" for lab, n in v.items()) + "."
+                          for k, v in par_parti.items())
+    return {"titre": f"Parlement européen, vote du {jour} : {titre}" + (f" (am. {d.get('amendment_number')})" if d.get("amendment_number") else ""),
+            "url": f"https://howtheyvote.eu/votes/{vid}", "type": "vote",
+            "texte": f"Vote officiel nominatif du {jour} sur « {titre} ».{amend} "
+                     f"Résultat : {d.get('result', '?')} ({st.get('FOR', '?')} pour, {st.get('AGAINST', '?')} contre, "
+                     f"{st.get('ABSTENTION', '?')} abstentions). "
+                     + ("; ".join(pos) + ". " if pos else "Les personnes citées n'apparaissent pas dans ce vote. ")
+                     + partis_txt}
+
+
+def votes_europeens(sujet_en: str, personnes: list, date: str = "", n: int = 5) -> list:
+    """Votes nominatifs du Parlement européen (HowTheyVote.eu) correspondant au sujet et à la date annoncés."""
+    if not sujet_en and not date:
+        return []
+    cible = mots(sujet_en)
+    cands = []
+    if date:
+        liste = _liste_votes(_decaler(date, -3))
+        debut, fin = _decaler(date, -2), _decaler(date, 2)
+        for v in liste:
+            if debut <= v["date"] <= fin:
+                score = len(cible & mots(v["titre"] + " " + v["detail"])) + (2 if v["date"] == date[:10] else 0)
+                cands.append((score, v["id"]))
+    if sujet_en:
+        try:
+            r = httpx.get("https://howtheyvote.eu/api/votes/search", timeout=15, headers={"User-Agent": UA},
+                          params={"q": sujet_en[:150], "page_size": 20})
+            for v in r.json().get("results", []):
+                sc = len(cible & mots(v.get("display_title", "")))
+                if (v.get("timestamp") or "")[:4] >= "2024":
+                    sc += 1  # législature en cours
+                cands.append((sc, v.get("id")))
+        except Exception as e:
+            ERRORS.append("howtheyvote recherche : " + str(e)[:100])
+    vus, choisis = set(), []
+    for sc, vid in sorted(cands, key=lambda x: -x[0]):
+        if vid in vus or sc < 1:
+            continue
+        vus.add(vid)
+        choisis.append(vid)
+        if len(choisis) >= n:
+            break
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        res = list(ex.map(lambda vid: _texte_vote(vid, personnes), choisis))
+    return [r for r in res if r]
 
 
 # ---------------------------------------------------------------- 3. recherche web (URLs directes)
@@ -204,7 +281,7 @@ def preuves(citation: str, requete: str, personnes: list, max_pages: int = 3, vo
     out = []
     out += factchecks(citation)
     vote = vote or {}
-    if str(vote.get("parlement", "")).startswith("europ") or EUROPE.search(citation + " " + requete):
+    if str(vote.get("parlement", "")).startswith("europ") or (EUROPE.search(citation + " " + requete) and vote.get("sujet_en")):
         out += votes_europeens(vote.get("sujet_en") or "", personnes, vote.get("date") or "")
 
     cands = recherche(requete or citation, n=6, officiel=True) + recherche(requete or citation, n=6)
