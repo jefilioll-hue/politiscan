@@ -32,6 +32,10 @@ label{font-weight:600;display:block;margin-bottom:6px}
 .mini{position:relative;display:block;width:150px;border-radius:14px;overflow:hidden;align-self:flex-start}
 .mini img{display:block;width:100%;aspect-ratio:9/16;object-fit:cover}
 .mini span{position:absolute;inset:0;margin:auto;width:46px;height:46px;border-radius:50%;background:#fff;color:#16181d;display:grid;place-items:center;font-size:20px;opacity:.9}
+.ring{position:relative;width:132px;height:132px;flex:none}.ring svg{width:100%;height:100%}
+.ringv{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;font:800 38px/1 var(--display);font-variant-numeric:tabular-nums}
+.ringv small{font-size:14px;color:var(--mute);font-weight:600;margin-top:4px}
+.scorebox{align-items:center!important}
 </style>
 </head>
 <body>
@@ -374,6 +378,11 @@ function partagerImage(d,faits,btn){
     try{if(navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f],title:"PolitiScan"});return}}catch(e){if(e.name==="AbortError")return}
     const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download="politiscan.png";a.click();btn.textContent="Image téléchargée"},"image/png");
 }
+function anneau(v){
+  const r=52,c=2*Math.PI*r,col=COL[noteCol(v)],part=v==null?0:Math.max(0,Math.min(10,v))/10;
+  return`<div class="ring"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="${r}" fill="none" stroke="var(--line)" stroke-width="10"/>
+    <circle cx="60" cy="60" r="${r}" fill="none" stroke="${col}" stroke-width="10" stroke-linecap="round" stroke-dasharray="${(c*part).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 60 60)"/></svg>
+    <div class="ringv" style="color:${col}">${v==null?"–":esc(String(v).replace(".",","))}<small>/10</small></div></div>`}
 function render(d,id){
   show("fiche");
   const F=$("#fiche");
@@ -386,9 +395,7 @@ function render(d,id){
     <div class="small mute">${esc(d.orateur||"Voix non identifiée")}${m.compte?" · publiée par @"+esc(m.compte):""}${m.date?" · "+esc(m.date.replace(/(\d{4})(\d{2})(\d{2})/,"$3/$2/$1")):""}</div>
     <div class="quote">« ${esc(d.titre)} »</div>
     ${d.orientation?`<div class="small">${bd((d.orientation.bord||"").toLowerCase().includes("gauche")?"gauche":(d.orientation.bord||"").toLowerCase().includes("droite")?"droite":(d.orientation.bord||"").toLowerCase().includes("centre")?"centre":"neutre")} <span class="mute">${esc(d.orientation.raison||"")} (estimation IA)</span></div>`:""}
-    <div class="scorebox"><div class="big">${S.valeur==null?"–":esc(String(S.valeur).replace(".",","))}<small>/10</small></div><span class="pill c-${esc(S.couleur)}">${esc(S.label)}</span></div>
-    <div class="bars" aria-label="Note de chaque phrase">${ph.map(p=>p.note==null?`<span class="off" title="Hors note"></span>`:`<span style="height:${p.note*10}%;background:${COL[noteCol(p.note)]}" title="${esc(p.titre_court)} : ${p.note}/10"></span>`).join("")}</div>
-    <div class="small mute">${S.nb_phrases} phrases : ${S.nb_notees} notées, ${S.nb_phrases-S.nb_notees} hors note</div>
+    <div class="scorebox">${anneau(S.valeur)}<div class="stack" style="gap:6px;align-items:flex-start"><span class="pill c-${esc(S.couleur)}">${esc(S.label)}</span><span class="small mute">${S.nb_notees} fait${S.nb_notees>1?"s":""} noté${S.nb_notees>1?"s":""} sur ${S.nb_phrases} phrases</span></div></div>
     ${S.insuffisant?`<div class="small" style="color:var(--orange)">Note calculée sur seulement ${S.nb_notees} fait${S.nb_notees>1?"s":""} vérifié${S.nb_notees>1?"s":""} sur ${S.nb_faits} : pas assez de preuves pour juger la vidéo dans son ensemble.</div>`:""}
   </div>`;
   {const no=faits.filter(p=>p.note!=null),fx=no.filter(p=>p.note<=4).length,nu=no.filter(p=>p.note>4&&p.note<=6).length,vr=no.filter(p=>p.note>=7).length,iv=faits.length-no.length;
