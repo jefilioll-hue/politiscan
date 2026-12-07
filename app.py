@@ -643,6 +643,11 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                         paquet[pos] if pos < len(paquet) else None)
                 if i is not None and i not in verdicts:
                     verdicts[i] = x
+                    vb = str(x.get("verdict") or "")
+                    if vb.lower().startswith("invérifiable"):
+                        _maj_phrase(jid, i, etat="verdict", verdict="Invérifiable", note=None)
+                    else:
+                        _maj_phrase(jid, i, etat="verdict", verdict=libelle(vb), note=calibrer(vb, as_int(x.get("note"))))
             log(jid, f"paquet {n + 1}/{len(paquets)} : {len(recus)} verdicts reçus pour {len(paquet)} faits")
         except Exception as e:
             log(jid, "verdict paquet échoué : " + str(e)[:200])

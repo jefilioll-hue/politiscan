@@ -272,11 +272,10 @@ function renderWait(j){
     $("#livebox").hidden=false;$("#livetitre").textContent=P.titre?"« "+P.titre+" »":"";
     $("#liveorateur").textContent=(P.orateur||"")+" · "+P.phrases.filter(p=>p.type==="fait").length+" faits à vérifier";
     $("#live").innerHTML=P.phrases.map(p=>{let r;
-      if(p.etat==="memoire")r=`<span class="small mute">déjà vérifié</span> ${verdictChip(p.verdict,p.note)}`;
-      else if(p.type==="hors_note"||p.etat==="ignoree")r=`<span class="chip c-gris">hors note</span>`;
-      else if(p.type==="opinion")r=p.etat==="sources"?`<span class="chip c-gris">opinion · ${p.sources||0} sources</span>`:`<span class="chip c-gris">opinion</span>`;
-      else if(p.etat==="sources")r=p.factcheck?`<span class="small mute">déjà fact-checké</span> <span class="chip c-orange">${esc(p.factcheck)}</span>`:`<span class="chip c-gris">${p.sources||0} preuves${p.officielles?" · "+p.officielles+" officielle"+(p.officielles>1?"s":""):""}</span>`;
-      else if(p.etat==="recherche")r=`<span class="small mute dots">recherche</span>`;
+      if(p.type==="hors_note"||p.etat==="ignoree")r=`<span class="chip c-gris">hors note</span>`;
+      else if(p.type==="opinion")r=`<span class="chip c-gris">opinion</span>`;
+      else if(p.etat==="verdict")r=verdictChip(p.verdict,p.note);
+      else if(p.etat==="sources"||p.etat==="memoire"||p.etat==="recherche")r=`<span class="small mute dots">vérification</span>`;
       else r=`<span class="small mute">en attente</span>`;
       return`<div class="row"><span>${esc(p.titre)}</span>${r}</div>`}).join("");
   }
