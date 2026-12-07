@@ -186,6 +186,12 @@ def synchroniser(force: bool = False):
             _kv("an_sync", str(time.time()))
             ETAT["derniere"] = time.time()
         ETAT["message"] = f"terminé : {n} nouveaux scrutins"
+        try:
+            mx = memoire._exec("SELECT MAX(date), COUNT(*) FROM scrutins_an", fetch=True) or [[None, 0]]
+            print(f"[base] mise à jour : {n} nouveaux scrutins ; dernier scrutin en base : {mx[0][0]} ({mx[0][1]} au total) ; "
+                  f"erreurs : {ETAT['erreurs'][-3:]}", flush=True)
+        except Exception:
+            pass
         with _LOCK:
             _INDEX["lignes"] = None  # on recharge l'index à la prochaine recherche
     except Exception as e:
@@ -198,6 +204,22 @@ def synchroniser(force: bool = False):
                     os.remove("/tmp/" + f)
                 except Exception:
                     pass
+
+
+def verifier_fraicheur(date: str):
+    """Si l'affirmation parle d'un vote plus récent que le dernier scrutin en base : on relance la mise à jour
+    (au plus une fois par heure), pour les prochains scans."""
+    try:
+        if not date or ETAT["en_cours"]:
+            return
+        ligne = memoire._exec("SELECT MAX(date) FROM scrutins_an", fetch=True) or [[None]]
+        dernier = str(ligne[0][0] or "")[:10]
+        if str(date)[:10] > dernier and time.time() - float(_kv("an_sync_force") or 0) > 3600:
+            _kv("an_sync_force", str(time.time()))
+            print(f"[base] vote du {date} plus récent que le dernier scrutin en base ({dernier}) : mise à jour", flush=True)
+            lancer_sync(force=True)
+    except Exception as e:
+        print("[base] fraîcheur :", str(e)[:120], flush=True)
 
 
 def lancer_sync(force: bool = False):

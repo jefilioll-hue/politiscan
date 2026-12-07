@@ -886,6 +886,10 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             _maj_phrase(jid, i, detail="Déjà vérifié : on réutilise la mémoire (sans Google)")
         if not forte:
             _maj_phrase(jid, i, detail=("Déjà vu en mémoire, " if hits else "") + "recherche dans les données officielles…")
+            try:
+                officiel.verifier_fraicheur(str(vote.get("date") or ""))
+            except Exception:
+                pass
             try:  # base officielle : scrutins de l'Assemblée et discours publics
                 pr += officiel.preuves(p.get("citation", ""), p.get("requete", ""), noms, vote=vote)
             except Exception as e:
@@ -1619,6 +1623,15 @@ def _demarrage():
     except Exception as e:
         print("purge historique :", e, flush=True)
     officiel.lancer_sync()  # met à jour la base de scrutins (au plus une fois par jour)
+
+    def _boucle_sync():  # le serveur peut rester éveillé plusieurs jours : on revérifie toutes les 6 h (1 mise à jour/jour max)
+        while True:
+            time.sleep(6 * 3600)
+            try:
+                officiel.lancer_sync()
+            except Exception:
+                pass
+    threading.Thread(target=_boucle_sync, daemon=True).start()
 
 
 @app.get("/api/base")
