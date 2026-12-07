@@ -79,7 +79,7 @@ def score_label(score):
 
 # barème : chaque verdict a sa plage de notes
 BAREME = [("globalement exact", 7, 8), ("plutôt vrai", 7, 8), ("exact", 9, 10), ("vrai", 9, 10),
-          ("approximatif", 5, 6), ("trompeur", 3, 4), ("inexact", 0, 2), ("faux", 0, 2)]
+          ("approximatif", 5, 6), ("trompeur", 3, 4), ("inexact", 0, 0), ("faux", 0, 0)]
 # libellés affichés
 LIBELLE = {"globalement exact": "Plutôt vrai", "plutôt vrai": "Plutôt vrai", "exact": "Vrai", "vrai": "Vrai",
            "approximatif": "Approximatif", "trompeur": "Trompeur", "inexact": "Faux", "faux": "Faux"}
@@ -538,7 +538,7 @@ Affirmations factuelles à juger, chacune avec ses PREUVES numérotées :
 
 Règles :
 - Juge chaque affirmation UNIQUEMENT à partir de ses preuves. Barème strict : Exact = 9-10,
-  Globalement exact = 7-8, Approximatif = 5-6, Trompeur = 3-4, Inexact = 0-2 (0 = totalement faux : la source dit exactement le contraire),
+  Globalement exact = 7-8, Approximatif = 5-6, Trompeur = 3-4, Inexact = 0 (UNE SEULE note possible : 0). Si l'affirmation centrale est fausse (la source la contredit, ou le fait n'a jamais existé), c'est Inexact = 0, même si un fait voisin est vrai. Trompeur (3-4) = seulement si l'affirmation est en partie vraie mais présentée de façon biaisée. Ex : « ils ont interdit l'adoption » alors qu'elle n'a jamais été autorisée = Inexact 0,
   Invérifiable = note null.
 - Tu DOIS recopier dans "preuve" un extrait mot pour mot (10 à 40 mots) d'UNE preuve qui justifie ton verdict,
   et donner son code dans "source". Si aucune preuve ne permet de trancher, verdict "Invérifiable", note null,
@@ -1073,7 +1073,7 @@ async def correction(request: Request):
         raise HTTPException(404, "Scan ou phrase introuvable.")
     p = res["phrases"][idx]
     note = None if verdict == "Invérifiable" else {"Vrai": 10, "Plutôt vrai": 8, "Approximatif": 6,
-                                                  "Trompeur": 4, "Faux": 2}[verdict]
+                                                  "Trompeur": 4, "Faux": 0}[verdict]
     url = str(b.get("source") or "").strip()
     com = str(b.get("commentaire") or "").strip()[:600]
     p.update(verdict=verdict, note=note, corrige=True, sans_preuve=False,
