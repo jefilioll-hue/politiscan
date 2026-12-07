@@ -695,6 +695,8 @@ RÈGLES DE CLASSEMENT (importantes) :
   pas comme un chiffre ou un vote et ne doivent recevoir aucune note.
 - Reste un "fait" : un chiffre, une date, un vote, une loi, une citation exacte, une condamnation judiciaire,
   une mesure précise d'un programme.
+- Quand l'orateur répond à quelqu'un (« X dit que… mais en réalité… »), garde la thèse de X dans "vise" : on
+  vérifiera si les chiffres avancés la prouvent ou la réfutent vraiment.
 Pour chaque fait et chaque opinion, écris une requête de recherche web courte et précise en français
 (mots-clés, année, source probable) pour la vérifier.
 Identifie aussi la grande question politique de la vidéo, et l'orientation politique du message de la vidéo :
@@ -707,6 +709,7 @@ Réponds uniquement en JSON :
 "format": "ex : Analyse face caméra sur les sondages", "resume": "3 phrases",
 "phrases": [{{"citation": "...", "titre_court": "5 à 8 mots", "type": "fait|opinion|hors_note", "requete": "...",
   "personnes": ["Nom Prénom des personnalités ou partis dont parle la phrase, ex : Jordan Bardella, RN"],
+  "vise": "si la phrase sert d'argument pour contredire ou appuyer une thèse précise, cette thèse en une phrase avec son auteur (ex : « Jordan Bardella : la quasi-totalité des violences de rue sont liées à l'immigration ») ; sinon vide",
   "vote": {{"parlement": "europeen|national|aucun", "sujet_en": "mots-clés EN ANGLAIS du titre officiel du vote, ex : women's health menstrual products", "date": "AAAA-MM-JJ ou vide"}}}}],
 "question_principale": "question politique en une phrase",
 "orientation": {{"bord": "gauche|centre|droite|neutre", "raison": "1 phrase factuelle : quel camp le message défend ou attaque"}},
@@ -754,11 +757,18 @@ Règles :
 - "pourquoi" : si l'affirmation reproche un vote ou une action à une personne ou un parti, la raison que CETTE
   personne ou ce parti a donnée publiquement (utilise en priorité les preuves [R..]) (ex : « Le RN dit que la hausse du SMIC pèserait sur les petites
   entreprises »), en 1 à 2 phrases, avec qui l'a dit, UNIQUEMENT si une preuve la rapporte. Sinon vide.
+- "portee" : si l'affirmation est utilisée comme argument (indiqué par « Utilisé pour : … »), dis en 1 à 2 phrases
+  si elle prouve VRAIMENT cette thèse, même quand le chiffre est exact. Repère les décalages : nationalité ≠ origine
+  (les enfants d'immigrés français ne sont pas « étrangers »), étrangers ≠ immigrés, mis en cause ≠ condamnés,
+  une ville ≠ la France, une année ≠ une tendance, corrélation ≠ cause, part ≠ nombre. Exemple : « Le chiffre est
+  exact, mais il porte sur la nationalité et non sur l'origine : il ne permet ni de confirmer ni de réfuter la
+  thèse sur l'immigration. » Applique la même exigence quel que soit le camp. Vide si la phrase n'est pas un argument.
+- "portee_ok" : true si l'affirmation prouve bien ce qu'on lui fait dire, false s'il y a un décalage, null si sans objet.
 - "correction" : si le fait n'est pas exact, la vérité en 12 mots maximum, simple et directe
   (ex : « Il a voté pour, pas contre », « Le chômage est à 7,4 %, pas 10 % »). Vide si le fait est exact ou invérifiable.
 
 Réponds uniquement en JSON :
-{{"faits": [{{"index": 0, "verdict": "...", "note": 7, "explication": ["1 à 3 phrases claires"], "correction": "", "pourquoi": "",
+{{"faits": [{{"index": 0, "verdict": "...", "note": 7, "explication": ["1 à 3 phrases claires"], "correction": "", "pourquoi": "", "portee": "", "portee_ok": null,
   "preuve": "extrait recopié mot pour mot", "source": "O2", "autres_sources": ["W3"]}}]}}"""
 
 PROMPT_CONTEXTE = """Tu analyses une vidéo politique française pour une application neutre.
@@ -968,6 +978,8 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     lignes = {}
     for i in faits_idx:
         txt = f"[{i}] « {phrases[i].get('citation', '')} »"
+        if str(phrases[i].get("vise") or "").strip():
+            txt += f"\n   Utilisé pour : {str(phrases[i]['vise']).strip()[:300]}"
         for pv in preuves_par.get(i, []):
             code = prefixe.get(pv.get("type"), "W") + str(len(pool) + 1)
             pool[code] = pv
@@ -1162,6 +1174,8 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         p.update(note=note, verdict=verdict, explication=[sans_codes(e) for e in strs(x.get("explication"))],
                  correction=str(x.get("correction") or "").strip()[:140],
                  pourquoi=str(x.get("pourquoi") or "").strip()[:400],
+                 portee=sans_codes(str(x.get("portee") or "").strip())[:500],
+                 portee_ok=x.get("portee_ok") if isinstance(x.get("portee_ok"), bool) else None,
                  preuve=preuve if ok else "", preuve_source=(src([code]) or [None])[0] if ok else None,
                  sources=src([code] + strs(x.get("autres_sources"))),
                  type_source=pool.get(code, {}).get("type", ""))

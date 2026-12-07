@@ -416,12 +416,14 @@ function reponse(d,faits){
   const notes=faits.filter(p=>p.note!=null);
   const faux=notes.filter(p=>p.note<=4),nuance=notes.filter(p=>p.note>4&&p.note<=6),vrais=notes.filter(p=>p.note>=7);
   const inv=faits.length-notes.length;
-  if(!faux.length&&!nuance.length)return"";
+  const portee=vrais.filter(p=>p.portee_ok===false&&p.portee);
+  if(!faux.length&&!nuance.length&&!portee.length)return"";
+  const ptsP=portee.map(p=>{const u=premiereSource(p);return`🔎 « ${court(p.titre_court||p.citation,70)} » → ${court(p.portee,160)}${u?"\nSource : "+u:""}`});
   const pts=[...faux,...nuance].sort((a,b)=>a.note-b.note).map(p=>{
     const c=p.correction||court((p.explication||[])[0]||"",110);
     const u=premiereSource(p);
     return`${p.note<=4?"❌":"⚠️"} « ${court(p.titre_court||p.citation,70)} » → ${c} (${p.note}/10)${u?"\nSource : "+u:""}`});
-  let t=pts.join("\n\n");
+  let t=[...pts,...ptsP].join("\n\n");
   return t;
 }
 function partagerImage(d,faits,btn){
@@ -483,12 +485,13 @@ function render(d,id){
    if(faits.length)html+=`<div class="card verif stack"><div class="small" style="font-weight:700;color:var(--mute)">En résumé</div><h3 style="margin:0">Sur ${faits.length} fait${faits.length>1?"s":""} : ${parts.join(", ")}.</h3><div>${esc(verdictVideo)}</div>${d.resume?`<div class="mute small">${esc(d.resume)}</div>`:""}</div>`;}
 
   html+=sec("✓","var(--accent)","Fact check",`${faits.length} faits`,faits.map(p=>`
-    <details class="item"><summary><span class="n c-${noteCol(p.note)}">${p.note??"?"}</span><div><div class="t">${esc(p.titre_court)}</div><div class="v" style="color:${COL[noteCol(p.note)]}">${esc(p.verdict)}${p.note==null&&p.raison_inverifiable?` · <span style="font-weight:500">${esc(p.raison_inverifiable.titre)}</span>`:""}</div></div></summary>
+    <details class="item"><summary><span class="n c-${noteCol(p.note)}">${p.note??"?"}</span><div><div class="t">${esc(p.titre_court)}</div><div class="v" style="color:${COL[noteCol(p.note)]}">${esc(p.verdict)}${p.portee_ok===false?` · <span style="color:var(--orange);font-weight:600">ne prouve pas la thèse</span>`:""}${p.note==null&&p.raison_inverifiable?` · <span style="font-weight:500">${esc(p.raison_inverifiable.titre)}</span>`:""}</div></div></summary>
     <div class="more"><div class="cite">« ${esc(p.citation)} »</div>
     ${p.t!=null?tcCard(p,m.lien):""}
     ${badges(p)}
     ${raisonQ(p)}
     ${p.raison_inverifiable&&p.note==null?"":`<ul>${(p.explication||[]).map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`}
+    ${p.portee?`<div class="proof" style="border-color:${p.portee_ok===false?"var(--orange)":"var(--vert)"}"><b>${p.portee_ok===false?"⚠ Exact, mais ne prouve pas ce qu'on lui fait dire":"✓ Ce que ça prouve"}</b>${p.vise?`<div class="small mute">Thèse visée : ${esc(p.vise)}</div>`:""}${esc(p.portee)}</div>`:""}
     ${p.pourquoi?`<div class="proof" style="border-color:var(--accent)"><b>Pourquoi ce choix ?</b> ${esc(p.pourquoi)}</div>`:""}
     ${p.preuve?`<div class="proof">La source dit : « ${esc(p.preuve)} »${p.preuve_source&&safeUrl(p.preuve_source.url)?` <a href="${esc(p.preuve_source.url)}">${esc(sitename(p.preuve_source.url))}</a>`:""}</div>`:""}
     ${srcList(p.sources)}
