@@ -332,3 +332,13 @@ def transcription(lien: str, texte: str | None = None):
         return r[0][0] if r else None
     _exec("INSERT INTO transcriptions (cle, texte, cree) VALUES (?, ?, ?) ON CONFLICT (cle) DO UPDATE SET "
           "texte = excluded.texte, cree = excluded.cree", (cle_, texte, time.time()))
+
+
+def personnalites(limite: int = 30) -> list:
+    """Bilan par personnalité : faits vérifiés, note moyenne, part de faux."""
+    rows = _exec("SELECT personne, MAX(nom), COUNT(*), AVG(note), "
+                 "SUM(CASE WHEN note <= 4 THEN 1 ELSE 0 END), SUM(CASE WHEN note >= 7 THEN 1 ELSE 0 END) "
+                 "FROM faits WHERE note IS NOT NULL AND personne <> '' GROUP BY personne", fetch=True) or []
+    out = [{"personne": r[0], "nom": r[1] or r[0], "faits": int(r[2]), "moyenne": round(float(r[3]), 1),
+            "faux": int(r[4] or 0), "vrais": int(r[5] or 0)} for r in rows if r[2]]
+    return sorted(out, key=lambda x: -x["faits"])[:limite]

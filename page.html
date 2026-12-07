@@ -91,6 +91,7 @@ label{font-weight:600;display:block;margin-bottom:6px}
     <div class="chips" id="quisug"></div>
   </div>
   <div id="quires" class="stack"></div>
+  <div class="card stack" id="perso" hidden><h3>Personnalités vérifiées</h3><p class="small mute" style="margin:0">Note moyenne des affirmations vérifiées dans tes scans. Touche un nom pour voir ses faits.</p><div id="persolist"></div></div>
 </section>
 
 <section id="camps" class="stack" hidden>
@@ -454,6 +455,10 @@ async function qui(){
   $("#quisug").querySelectorAll("button").forEach(b=>b.onclick=()=>{$("#theme").value=b.textContent;cherche()});
   $("#quigo").onclick=cherche;$("#theme").onkeydown=e=>{if(e.key==="Enter")cherche()};
   const q=new URLSearchParams(location.search).get("t");if(q){$("#theme").value=q;cherche()}
+  try{const P=(await api("/api/personnalites")).personnalites||[];
+    if(P.length){$("#perso").hidden=false;
+      $("#persolist").innerHTML=P.map(x=>`<a class="hrow" href="/memoire?code=${encodeURIComponent(code())}&personne=${encodeURIComponent(x.personne)}"><span class="pill c-${noteCol(x.moyenne)}">${String(x.moyenne).replace(".",",")}</span><span><span class="t">${esc(x.nom)}</span><br><span class="small mute">${x.faits} fait${x.faits>1?"s":""} vérifié${x.faits>1?"s":""} · ${x.faux} faux · ${x.vrais} vrai${x.vrais>1?"s":""}</span></span></a>`).join("")}
+  }catch(e){}
 }
 async function cherche(){
   const t=$("#theme").value.trim();if(t.length<3)return;

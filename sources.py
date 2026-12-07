@@ -52,14 +52,20 @@ def fiabilite(url: str) -> int:
 
 
 # ---------------------------------------------------------------- 1. fact-checks publiés
+_FC_OFF = {"jusqu_a": 0.0}
+
+
 def factchecks(query: str, n: int = 3) -> list:
-    if not FACTCHECK_KEY:
+    import time as _t
+    if not FACTCHECK_KEY or _t.time() < _FC_OFF["jusqu_a"]:
         return []
     try:
         r = httpx.get("https://factchecktools.googleapis.com/v1alpha1/claims:search", timeout=15,
                       params={"query": query[:200], "languageCode": "fr", "pageSize": n, "key": FACTCHECK_KEY})
         if r.status_code != 200:
             ERRORS.append(f"factcheck HTTP {r.status_code}")
+            if r.status_code in (400, 401, 403):  # clé refusée : inutile de réessayer à chaque fait
+                _FC_OFF["jusqu_a"] = _t.time() + 6 * 3600
             return []
         out = []
         for c in r.json().get("claims", [])[:n]:

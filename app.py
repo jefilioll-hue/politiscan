@@ -1182,6 +1182,12 @@ def api_base(code: str = "", sync: int = 0, q: str = "", personnes: str = ""):
     return r
 
 
+@app.get("/api/personnalites")
+def api_personnalites(code: str = ""):
+    check_code(code)
+    return {"personnalites": memoire.personnalites()}
+
+
 @app.get("/api/qui")
 def api_qui(code: str = "", theme: str = ""):
     """Onglet « Qui a dit quoi » : votes de l'Assemblée, faits vérifiés et discours officiels sur un thème."""
