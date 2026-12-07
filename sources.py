@@ -595,7 +595,7 @@ def modele_google() -> str:
     nom = GOOGLE_MODEL
     try:
         from google import genai
-        client = genai.Client(api_key=GOOGLE_KEY)
+        client = genai.Client(api_key=GOOGLE_KEY, http_options={"timeout": 90000})
         noms = [(m.name or "").replace("models/", "") for m in client.models.list()]
         bons = [n for n in noms if "flash" in n and not any(
             x in n for x in ("lite", "preview", "image", "tts", "audio", "live", "embedding", "thinking", "exp"))]
@@ -621,7 +621,7 @@ def recherche_google(citation: str, personnes: list, compteur=None) -> list:
     try:
         from google import genai
         from google.genai import types
-        client = genai.Client(api_key=GOOGLE_KEY)
+        client = genai.Client(api_key=GOOGLE_KEY, http_options={"timeout": 90000})
         r = client.models.generate_content(
             model=modele_google(),
             contents=PROMPT_GOOGLE.format(today=_t.strftime("%d/%m/%Y"), citation=citation[:400],

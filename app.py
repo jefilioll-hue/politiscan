@@ -271,7 +271,7 @@ def extract_json(text: str) -> dict:
 def _gemini(model: str, prompt: str) -> str:
     from google import genai
     from google.genai import types
-    client = genai.Client(api_key=GEMINI_KEY)
+    client = genai.Client(api_key=GEMINI_KEY, http_options={"timeout": 90000})
     try:
         r = client.models.generate_content(
             model=model, contents=prompt,
@@ -309,7 +309,7 @@ def modeles_gemini() -> list:
     try:
         from google import genai
         noms = []
-        client = genai.Client(api_key=GEMINI_KEY)
+        client = genai.Client(api_key=GEMINI_KEY, http_options={"timeout": 90000})
         for m in client.models.list():
             n = (m.name or "").replace("models/", "")
             actions = getattr(m, "supported_actions", None) or []
@@ -375,7 +375,7 @@ def transcribe(video: Path, jid: str) -> str:
                 errors.append(f"{model} : {str(e)[:120]}")
     if GEMINI_KEY:
         from google import genai
-        client = genai.Client(api_key=GEMINI_KEY)
+        client = genai.Client(api_key=GEMINI_KEY, http_options={"timeout": 90000})
         f = client.files.upload(file=str(audio), config={"mime_type": "audio/mpeg"})
         for model in modeles_gemini():
             try:
