@@ -217,6 +217,16 @@ def download(url: str, workdir: Path) -> tuple[Path, dict]:
             fich = ajouter_audio(url, fich, workdir, opts)
         except Exception as e_a:
             print("[audio] récupération du son impossible : " + str(e_a)[:300], flush=True)
+            if "instagram.com" in url:  # autre route : page « embed » publique, qui donne souvent image + son ensemble
+                try:
+                    sous = workdir / "embed"
+                    sous.mkdir(exist_ok=True)
+                    v2, _ = download_instagram_embed(url, sous)
+                    print(f"[audio] embed : {v2.stat().st_size} octets, son = {a_audio(v2)}", flush=True)
+                    if a_audio(v2):
+                        fich = v2
+                except Exception as e_e:
+                    print("[audio] embed impossible : " + str(e_e)[:300], flush=True)
     files = [fich]
     meta = {
         "auteur": info.get("uploader") or info.get("channel") or "",
