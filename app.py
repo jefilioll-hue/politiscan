@@ -456,13 +456,19 @@ def llm_json(prompt: str, jid: str) -> dict:
     raise RuntimeError("Tous les modèles IA ont échoué. " + " | ".join(e[:90] for e in errors))
 
 
-def _ocr_images(images: list, limite_s: float = 150.0) -> list:
-    """OCR local ; le serveur gratuit est lent : on s'arrête au bout de `limite_s` secondes avec ce qu'on a."""
+def _ocr_images(images: list, jid: str = "", limite_s: float = 330.0) -> list:
+    """OCR local. Le serveur gratuit est lent : on affiche l'avancement et une estimation du temps restant."""
     debut = time.time()
     sortie = []
-    for f in images:
-        if time.time() - debut > limite_s:
+    total = len(images)
+    for k, f in enumerate(images):
+        ecoule = time.time() - debut
+        if ecoule > limite_s:
             break
+        if jid and k:
+            reste = int((ecoule / k) * (total - k))
+            partiel(jid, ocr={"total": total, "fait": k, "reste_s": reste})
+            set_job(jid, progress=15 + int(12 * k / max(1, total)))
         try:
             r = subprocess.run(["tesseract", str(f), "-", "-l", "fra", "--psm", "6"],
                                capture_output=True, text=True, timeout=40, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
@@ -500,7 +506,7 @@ def lire_sous_titres(video: Path, jid: str) -> str:
         duree = min(float(d or 30), float(MAX_SECONDS))
     except Exception:
         duree = 30.0
-    pas = max(1.0, duree / 45)  # une image par seconde, 45 images au plus (serveur gratuit lent)
+    pas = max(0.8, duree / 110)  # une image toutes les 0,8 s, 110 images au plus
     meilleur = ""
     t0 = time.time()
     # 1re passe : texte blanc (cas le plus courant) ; 2e passe : image en niveaux de gris simple
@@ -508,14 +514,15 @@ def lire_sous_titres(video: Path, jid: str) -> str:
         dossier = video.parent / f"ocr_{nom}"
         dossier.mkdir(exist_ok=True)
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-t", str(MAX_SECONDS), "-vf",
-                        f"fps=1/{pas:.2f},crop=iw:ih*0.5:0:ih*0.38,scale=720:-2,format=gray,{filtre}", str(dossier / "f%03d.png")],
+                        f"fps=1/{pas:.2f},crop=iw:ih*0.6:0:ih*0.3,scale=720:-2,format=gray,{filtre}", str(dossier / "f%03d.png")],
                        check=True, timeout=300)
-        images = sorted(dossier.glob("f*.png"))[:45]
-        texte = _assembler(_ocr_images(images))
+        images = sorted(dossier.glob("f*.png"))[:110]
+        partiel(jid, ocr={"total": len(images), "fait": 0, "reste_s": int(len(images) * 2.5)})
+        texte = _assembler(_ocr_images(images, jid, max(60.0, 330.0 - (time.time() - t0))))
         log(jid, f"OCR {nom} : {len(images)} images, {len(texte)} caractères")
         if len(texte) > len(meilleur):
             meilleur = texte
-        if len(meilleur) >= 150 or time.time() - t0 > 120:
+        if len(meilleur) >= 150 or time.time() - t0 > 240:
             break
     return meilleur
 
@@ -1058,6 +1065,102 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     return base
 
 
+def verifier_info(texte: str, jid: str) -> dict:
+    """Fact Check d'une seule affirmation (sans vidéo) : mémoire, sources officielles, web, Google, puis verdict."""
+    texte = re.sub(r"\s+", " ", texte or "").strip()[:600]
+    set_job(jid, status="running", step="Recherche dans la mémoire de l'appli", progress=10)
+    pr = []
+    hits = []
+    try:
+        hits = memoire.chercher([], texte)
+    except Exception as e:
+        log(jid, "mémoire : " + str(e)[:150])
+    for h in hits:
+        pr.append({"titre": (h["sources"] or [{}])[0].get("titre", "Mémoire"),
+                   "url": (h["sources"] or [{}])[0].get("url", ""), "memoire": h["sources"],
+                   "type": "correction" if h.get("origine") == "correction" else "memoire",
+                   "texte": f"Déjà vérifié le {h['date']} : « {h['affirmation']} » → {h['verdict']} ({h['note']}/10). "
+                            f"{h.get('preuve') or ' '.join(h['explication'])}"})
+    forte = any(h.get("origine") == "correction" or h.get("preuve") for h in hits)
+    if forte:
+        set_job(jid, step="Déjà vérifié : on réutilise la mémoire", progress=45)
+    else:
+        set_job(jid, step="Données officielles (Assemblée, Insee…)", progress=25)
+        try:
+            pr += officiel.preuves(texte, texte, [], vote={})
+        except Exception as e:
+            log(jid, "base : " + str(e)[:150])
+        set_job(jid, step="Fact-checks et pages web", progress=40)
+        try:
+            pr += sources.preuves(texte, texte, [], vote={}, rapport=None)
+        except Exception as e:
+            log(jid, "web : " + str(e)[:150])
+        if not any(x["type"] == "factcheck" for x in pr):
+            set_job(jid, step="Recherche Google", progress=55)
+            try:
+                pr += sources.recherche_google(texte, [], compteur=memoire.compter)
+            except Exception as e:
+                log(jid, "google : " + str(e)[:150])
+    pool, txt = {}, f"[0] « {texte} »"
+    prefixe = {"memoire": "M", "correction": "C", "factcheck": "F", "vote": "V", "officiel": "O", "google": "G", "web": "W"}
+    for pv in pr:
+        code = prefixe.get(pv.get("type"), "W") + str(len(pool) + 1)
+        pool[code] = pv
+        txt += f"\n   {code} ({sources.domaine(pv.get('url', '')) or 'mémoire'}) : {pv['titre'][:120]} — {pv['texte'][:1400]}"
+    if not pr:
+        txt += "\n   (aucune preuve trouvée)"
+    set_job(jid, step="Lecture des preuves et notation", progress=75)
+    v = llm_json(PROMPT_FAITS.format(today=time.strftime("%d/%m/%Y"),
+                                     meta="Vérification d'une affirmation isolée, sans vidéo.",
+                                     transcript="(aucune vidéo)", items=txt), jid)
+    x = (dicts(v.get("faits")) or [{}])[0]
+
+    def src(codes):
+        out = []
+        for c in codes or []:
+            c = str(c).strip("[] ")
+            if c not in pool:
+                continue
+            for s0 in pool[c].get("memoire") or pool[c].get("liens") or [{"titre": pool[c]["titre"], "url": pool[c].get("url", "")}]:
+                if s0.get("url") and s0 not in out:
+                    out.append({"titre": s0.get("titre", ""), "url": s0["url"]})
+        return out
+
+    def sans_codes(t):
+        t = re.sub(r"\s*[\[(]\s*[MCFVOGWP]\d+(?:\s*,\s*[MCFVOGWP]\d+)*\s*[\])]", "", t)
+        t = re.sub(r"\b(?:la |les )?preuves? [MCFVOGWP]\d+\b", "la source", t, flags=re.I)
+        return re.sub(r"\b[MCFVOGWP]\d+\b", "la source", t)
+    verdict = str(x.get("verdict") or "Invérifiable")
+    inv = verdict.lower().startswith("invérifiable")
+    code = str(x.get("source") or "").strip("[] ")
+    preuve = str(x.get("preuve") or "").strip()
+    ok = bool(preuve) and sources.preuve_trouvee(preuve, [pool.get(code, {}).get("texte", "")] + [p_["texte"] for p_ in pr])
+    p = {"type": "fait", "citation": texte, "titre_court": texte[:70], "personnes": [],
+         "verdict": "Invérifiable" if inv else libelle(verdict),
+         "note": None if inv else calibrer(verdict, as_int(x.get("note"))),
+         "explication": [sans_codes(e) for e in strs(x.get("explication"))] or
+                        (["Aucune preuve suffisante trouvée."] if inv else []),
+         "correction": str(x.get("correction") or "").strip()[:140], "pourquoi": str(x.get("pourquoi") or "").strip()[:400],
+         "preuve": preuve if ok else "", "sans_preuve": (not ok and not inv),
+         "sources": src([code] + strs(x.get("autres_sources"))), "type_source": pool.get(code, {}).get("type", "")}
+    ajoute = 0
+    try:  # enrichit la base : servira aux prochains scans, mais reste à part des classements
+        ajoute = memoire.enregistrer({"phrases": [p]}, "", origine="factcheck")
+    except Exception as e:
+        log(jid, "base non enregistrée : " + str(e)[:150])
+    return {"factcheck": True, "affirmation": texte, "fait": p, "memoire_retrouves": len(hits), "ajoute": ajoute}
+
+
+def run_factcheck(jid: str, texte: str):
+    try:
+        res = verifier_info(texte, jid)
+        set_job(jid, status="done", step="Terminé", result=res, progress=100)
+    except Exception as e:
+        import traceback
+        log(jid, "ERREUR fact check : " + str(e)[:500] + "\n" + traceback.format_exc()[-800:])
+        set_job(jid, status="error", error=str(e)[:300], blocked=False)
+
+
 def run_job(jid: str, url: str | None = None, upload_path: Path | None = None, meta: dict | None = None):
     workdir = Path(tempfile.mkdtemp(prefix="scan_"))
     try:
@@ -1185,6 +1288,18 @@ async def scan_post(request: Request):
     body = await request.json()
     check_code(body.get("code", ""))
     return {"id": start_url(body.get("url", ""), bool(body.get("refaire")))}
+
+
+@app.post("/api/factcheck")
+async def factcheck_post(request: Request):
+    b = await request.json()
+    check_code(b.get("code", ""))
+    texte = re.sub(r"\s+", " ", str(b.get("texte") or "")).strip()
+    if len(texte) < 12:
+        raise HTTPException(400, "Écris l'information à vérifier (une phrase complète).")
+    jid = new_job("factcheck")
+    threading.Thread(target=run_factcheck, args=(jid, texte), daemon=True).start()
+    return {"id": jid}
 
 
 @app.post("/api/upload")

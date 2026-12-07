@@ -81,7 +81,7 @@ def permanente() -> bool:
     return bool(DB_URL)
 
 
-def enregistrer(result: dict, video: str = "") -> int:
+def enregistrer(result: dict, video: str = "", origine: str = "ia") -> int:
     """Garde les faits tranchés dont la preuve a été retrouvée mot pour mot dans une vraie source."""
     n = 0
     for p in result.get("phrases", []):
@@ -99,7 +99,7 @@ def enregistrer(result: dict, video: str = "") -> int:
                 continue  # une correction humaine n'est jamais écrasée par l'IA
             data = (p.get("titre_court", ""), p.get("verdict", ""), p.get("note"),
                     json.dumps(p.get("explication", []), ensure_ascii=False),
-                    json.dumps(p.get("sources", []), ensure_ascii=False), video, time.time(), "ia", p.get("preuve", ""))
+                    json.dumps(p.get("sources", []), ensure_ascii=False), video, time.time(), origine, p.get("preuve", ""))
             if row:
                 _exec("UPDATE faits SET titre=?, verdict=?, note=?, explication=?, sources=?, video=?, cree=?, "
                       "origine=?, preuve=?, vu = vu + 1 WHERE id = ?", data + (row[0][0],))
@@ -348,7 +348,8 @@ def personnalites(limite: int = 30) -> list:
     """Bilan par personnalité : faits vérifiés, note moyenne, part de faux."""
     rows = _exec("SELECT personne, MAX(nom), COUNT(*), AVG(note), "
                  "SUM(CASE WHEN note <= 4 THEN 1 ELSE 0 END), SUM(CASE WHEN note >= 7 THEN 1 ELSE 0 END) "
-                 "FROM faits WHERE note IS NOT NULL AND personne <> '' GROUP BY personne", fetch=True) or []
+                 "FROM faits WHERE note IS NOT NULL AND personne <> '' AND COALESCE(origine, 'ia') <> 'factcheck' "
+                 "GROUP BY personne", fetch=True) or []
     out = [{"personne": r[0], "nom": r[1] or r[0], "faits": int(r[2]), "moyenne": round(float(r[3]), 1),
             "faux": int(r[4] or 0), "vrais": int(r[5] or 0)} for r in rows if r[2]]
     return sorted(out, key=lambda x: -x["faits"])[:limite]
