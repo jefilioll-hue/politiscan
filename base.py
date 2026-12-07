@@ -66,91 +66,119 @@ def _txt(x):
 
 
 # ---------------------------------------------------------------- synchronisation
-def _sync_acteurs():
-    """Noms des députés (PA…) et noms des groupes politiques (PO…)."""
+def _sync_acteurs(force_historique: bool = False):
+    """Noms des députés (PA…) et des groupes (PO…). L'énorme archive historique n'est relue que si la base est vide."""
     acteurs = json.loads(_kv("an_acteurs") or "{}")
     groupes = json.loads(_kv("an_groupes") or "{}")
-    urls = [f"{AN.format(leg=max(LEGISLATURES))}/amo/tous_acteurs_mandats_organes_xi_legislature/"
-            "AMO30_tous_acteurs_tous_mandats_tous_organes_historique.json.zip"]
-    urls += [f"{AN.format(leg=leg)}/amo/deputes_actifs_mandats_actifs_organes/AMO10_deputes_actifs_mandats_actifs_organes.json.zip"
-             for leg in LEGISLATURES]
+    leg_courante = max(LEGISLATURES)
+    urls = [f"{AN.format(leg=leg_courante)}/amo/deputes_actifs_mandats_actifs_organes/AMO10_deputes_actifs_mandats_actifs_organes.json.zip"]
+    if force_historique or len(acteurs) < 500 or len(groupes) < 8:
+        urls.append(f"{AN.format(leg=leg_courante)}/amo/tous_acteurs_mandats_organes_xi_legislature/"
+                    "AMO30_tous_acteurs_tous_mandats_tous_organes_historique.json.zip")
+        urls += [f"{AN.format(leg=leg)}/amo/deputes_actifs_mandats_actifs_organes/AMO10_deputes_actifs_mandats_actifs_organes.json.zip"
+                 for leg in LEGISLATURES if leg != leg_courante]
     for url in urls:
         try:
             z = _telecharger(url)
         except Exception as e:
             ETAT["erreurs"].append(f"députés {url.rsplit('/', 1)[-1]} : {str(e)[:150]}")
             continue
-        for nom in z.namelist():
-            if not nom.endswith(".json"):
-                continue
-            try:
-                d = json.loads(z.read(nom))
-            except Exception:
-                continue
-            if "acteur" in d:
-                a = d["acteur"]
-                uid = _txt(a.get("uid"))
-                ident = (a.get("etatCivil") or {}).get("ident") or {}
-                if uid:
-                    acteurs[uid] = f"{ident.get('prenom', '')} {ident.get('nom', '')}".strip()
-            elif "organe" in d:
-                o = d["organe"]
-                if o.get("codeType") == "GP":
-                    groupes[_txt(o.get("uid"))] = o.get("libelleAbrev") or o.get("libelleAbrege") or o.get("libelle") or ""
+        try:
+            for nom in z.namelist():
+                if not nom.endswith(".json"):
+                    continue
+                try:
+                    d = json.loads(z.read(nom))
+                except Exception:
+                    continue
+                if "acteur" in d:
+                    a = d["acteur"]
+                    uid = _txt(a.get("uid"))
+                    ident = (a.get("etatCivil") or {}).get("ident") or {}
+                    if uid:
+                        acteurs[uid] = f"{_txt(ident.get('prenom'))} {_txt(ident.get('nom'))}".strip()
+                elif "organe" in d:
+                    o = d["organe"]
+                    if _txt(o.get("codeType")) == "GP":
+                        groupes[_txt(o.get("uid"))] = (_txt(o.get("libelleAbrev")) or _txt(o.get("libelleAbrege"))
+                                                       or _txt(o.get("libelle")) or "")
+        finally:
+            _fermer(z)
     _kv("an_acteurs", json.dumps(acteurs, ensure_ascii=False))
     _kv("an_groupes", json.dumps(groupes, ensure_ascii=False))
     return acteurs, groupes
 
 
-def _ligne_scrutin(s: dict, leg: int):
+def _fermer(z):
+    try:
+        fn = z.filename
+        z.close()
+        if fn and os.path.exists(fn):
+            os.remove(fn)
+    except Exception:
+        pass
+
+
+def _ligne_scrutin(s: dict, leg: int, fallback_uid: str = ""):
     synth = (s.get("syntheseVote") or {}).get("decompte") or {}
     groupes, nominatif = [], {"P": [], "C": [], "A": [], "N": []}
     org = ((s.get("ventilationVotes") or {}).get("organe") or {}).get("groupes") or {}
     for g in _liste(org.get("groupe")):
         v = g.get("vote") or {}
         dv = v.get("decompteVoix") or {}
-        groupes.append([g.get("organeRef"), v.get("positionMajoritaire") or "",
-                        int(dv.get("pour") or 0), int(dv.get("contre") or 0), int(dv.get("abstentions") or 0)])
+        groupes.append([_txt(g.get("organeRef")), _txt(v.get("positionMajoritaire")),
+                        int(_txt(dv.get("pour")) or 0), int(_txt(dv.get("contre")) or 0),
+                        int(_txt(dv.get("abstentions")) or 0)])
         dn = v.get("decompteNominatif") or {}
         for cle_json, lettre in (("pours", "P"), ("contres", "C"), ("abstentions", "A"), ("nonVotants", "N")):
             for vt in _liste((dn.get(cle_json) or {}).get("votant")):
-                ref = (vt or {}).get("acteurRef") or ""
+                ref = str(_txt((vt or {}).get("acteurRef")))
                 if ref.startswith("PA"):
                     nominatif[lettre].append(ref[2:])
-    titre = s.get("titre") or ((s.get("objet") or {}).get("libelle")) or ""
-    return (s.get("uid"), leg, int(s.get("numero") or 0), s.get("dateScrutin") or "", titre[:600],
-            ((s.get("sort") or {}).get("code")) or "", int(synth.get("pour") or 0), int(synth.get("contre") or 0),
-            int(synth.get("abstentions") or 0), json.dumps(groupes),
+    titre = str(_txt(s.get("titre")) or _txt((s.get("objet") or {}).get("libelle")) or "")
+    uid = _txt(s.get("uid")) or fallback_uid
+    return (uid, leg, int(_txt(s.get("numero")) or 0), str(_txt(s.get("dateScrutin"))), titre[:600],
+            str(_txt((s.get("sort") or {}).get("code"))), int(_txt(synth.get("pour")) or 0),
+            int(_txt(synth.get("contre")) or 0), int(_txt(synth.get("abstentions")) or 0), json.dumps(groupes),
             ";".join(k + ":" + ",".join(v) for k, v in nominatif.items() if v))
 
 
 def _sync_scrutins():
     connus = {r[0] for r in memoire._exec("SELECT uid FROM scrutins_an", fetch=True) or []}
     ajoutes = 0
+    leg_courante = max(LEGISLATURES)
     sql = """INSERT INTO scrutins_an (uid, leg, numero, date, titre, sort, pour, contre, abst, groupes, nominatif)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (uid) DO NOTHING"""
-    for leg in LEGISLATURES:
+    for leg in sorted(LEGISLATURES, reverse=True):  # la législature en cours d'abord
+        if leg < leg_courante:
+            nb = (memoire._exec("SELECT COUNT(*) FROM scrutins_an WHERE leg = ?", (leg,), fetch=True) or [[0]])[0][0]
+            if nb >= 3000:
+                continue  # législature close déjà importée
         try:
             z = _telecharger(f"{AN.format(leg=leg)}/loi/scrutins/Scrutins.json.zip")
         except Exception as e:
             ETAT["erreurs"].append(f"scrutins {leg} : {str(e)[:150]}")
             continue
-        lot = []
-        for nom in z.namelist():
-            uid = nom.rsplit("/", 1)[-1].replace(".json", "")
-            if not nom.endswith(".json") or uid in connus:
-                continue
-            try:
-                s = json.loads(z.read(nom)).get("scrutin") or {}
-                lot.append(_ligne_scrutin(s, leg))
-            except Exception as e:
-                ETAT["erreurs"].append(f"{uid} : {str(e)[:80]}")
-                continue
-            if len(lot) >= 100:
-                ajoutes += _inserer(sql, lot)
-                lot = []
-                ETAT["message"] = f"législature {leg} : {ajoutes} scrutins ajoutés"
-        ajoutes += _inserer(sql, lot)
+        try:
+            lot = []
+            for nom in z.namelist():
+                uid = nom.rsplit("/", 1)[-1].replace(".json", "")
+                if not nom.endswith(".json") or uid in connus:
+                    continue
+                try:
+                    raw = json.loads(z.read(nom))
+                    s = raw.get("scrutin") or raw
+                    lot.append(_ligne_scrutin(s, leg, uid))
+                except Exception as e:
+                    ETAT["erreurs"].append(f"{uid} : {str(e)[:80]}")
+                    continue
+                if len(lot) >= 100:
+                    ajoutes += _inserer(sql, lot)
+                    lot = []
+                    ETAT["message"] = f"législature {leg} : {ajoutes} scrutins ajoutés"
+            ajoutes += _inserer(sql, lot)
+        finally:
+            _fermer(z)
     return ajoutes
 
 
@@ -178,10 +206,10 @@ def synchroniser(force: bool = False):
         if not force and time.time() - derniere < 86400:
             return
         ETAT["erreurs"] = []
+        ETAT["message"] = "téléchargement des scrutins"
+        n = _sync_scrutins()  # les votes d'abord : c'est le plus utile si le serveur est interrompu
         ETAT["message"] = "téléchargement des députés"
         _sync_acteurs()
-        ETAT["message"] = "téléchargement des scrutins"
-        n = _sync_scrutins()
         if not ETAT["erreurs"] or n:
             _kv("an_sync", str(time.time()))
             ETAT["derniere"] = time.time()
@@ -207,16 +235,18 @@ def synchroniser(force: bool = False):
 
 
 def verifier_fraicheur(date: str):
-    """Si l'affirmation parle d'un vote plus récent que le dernier scrutin en base : on relance la mise à jour
-    (au plus une fois par heure), pour les prochains scans."""
+    """Vote plus récent que la base, ou base non mise à jour depuis 6 h : mise à jour en arrière-plan
+    (au plus une fois par quart d'heure), pour ce scan si elle finit à temps, sinon pour les suivants."""
     try:
-        if not date or ETAT["en_cours"]:
+        if ETAT["en_cours"]:
             return
         ligne = memoire._exec("SELECT MAX(date) FROM scrutins_an", fetch=True) or [[None]]
         dernier = str(ligne[0][0] or "")[:10]
-        if str(date)[:10] > dernier and time.time() - float(_kv("an_sync_force") or 0) > 3600:
+        trop_vieux = time.time() - float(_kv("an_sync") or 0) > 6 * 3600
+        plus_recent = bool(date) and str(date)[:10] > dernier
+        if (plus_recent or trop_vieux) and time.time() - float(_kv("an_sync_force") or 0) > 900:
             _kv("an_sync_force", str(time.time()))
-            print(f"[base] vote du {date} plus récent que le dernier scrutin en base ({dernier}) : mise à jour", flush=True)
+            print(f"[base] rafraîchissement des scrutins (vote du {date or '?'}, dernier en base : {dernier})", flush=True)
             lancer_sync(force=True)
     except Exception as e:
         print("[base] fraîcheur :", str(e)[:120], flush=True)
@@ -277,8 +307,11 @@ def scrutins(texte: str, personnes: list, date: str = "", n: int = 2) -> list:
         return []
     if not ix["lignes"]:
         return []
+    if re.search(r"\b(?:[3-9]|\d{2,})\s+amendements?|chaque\s+amendement|tous\s+les\s+amendements", texte, re.I):
+        n = max(n, 5)  # une série d'amendements : on montre plusieurs scrutins
     notes = _classer(ix, texte, date)
-    if not notes or notes[0][0] < 8:
+    seuil = 5.5 if (date and notes and str(notes[0][1][3])[:7] == str(date)[:7]) else 7.0
+    if not notes or notes[0][0] < seuil:
         return []
     return _formater(ix, notes, personnes, n)
 
@@ -420,7 +453,7 @@ def discours(citation: str, requete: str, personnes: list) -> list:
 
 
 VOTE_NATIONAL = re.compile(r"vot|assembl|d[ée]put|loi\b|lois\b|amendement|projet de loi|proposition de loi|"
-                           r"motion|censure|h[ée]micycle|parlement", re.I)
+                           r"motion|censure|h[ée]micycle|parlement|rejet[ée]|oppos[ée]|adopt[ée]|scrutin", re.I)
 
 
 # séries Insee vérifiées (titre officiel contrôlé, série toujours mise à jour)
