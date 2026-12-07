@@ -148,18 +148,37 @@ def a_audio(path: Path) -> bool:
 
 
 def ajouter_audio(url: str, video: Path, workdir: Path, opts: dict) -> Path:
+    """Instagram sépare image et son et ne donne pas toujours le codec : on essaie les formats « inconnus »."""
     import yt_dlp
     o = dict(opts)
-    o["outtmpl"] = str(workdir / "son.%(ext)s")
-    o["format"] = "ba/bestaudio/worstaudio"
     o.pop("merge_output_format", None)
+    o["format"] = "ba/bestaudio"
+    o["quiet"] = True
     with yt_dlp.YoutubeDL(o) as ydl:
-        ydl.extract_info(url, download=True)
-    sons = [f for f in workdir.glob("son.*") if f.suffix not in (".part", ".ytdl")]
-    if not sons:
-        raise RuntimeError("aucune piste audio séparée")
+        info = ydl.extract_info(url, download=False)
+    cands = [f["format_id"] for f in (info.get("formats") or [])
+             if f.get("acodec") not in (None, "none") or (not f.get("height") and f.get("vcodec") in (None, "none"))]
+    print("[audio] essais de formats : " + ", ".join(cands), flush=True)
+    son = None
+    for fid in cands[:6]:
+        try:
+            o2 = dict(o)
+            o2["format"] = fid
+            o2["outtmpl"] = str(workdir / f"son_{fid}.%(ext)s")
+            with yt_dlp.YoutubeDL(o2) as ydl:
+                ydl.download([url])
+            for f in workdir.glob(f"son_{fid}.*"):
+                if f.suffix not in (".part", ".ytdl") and a_audio(f):
+                    son = f
+                    break
+        except Exception as e:
+            print(f"[audio] format {fid} : {str(e)[:120]}", flush=True)
+        if son:
+            break
+    if not son:
+        raise RuntimeError("aucune piste audio trouvée parmi " + ", ".join(cands))
     out = workdir / "video_son.mp4"
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-i", str(sons[0]), "-map", "0:v:0",
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-i", str(son), "-map", "0:v:0",
                     "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-shortest", str(out)],
                    check=True, timeout=300)
     return out
