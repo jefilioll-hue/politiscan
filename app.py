@@ -891,17 +891,17 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         for h in hits:
             pr.append({"titre": (h["sources"] or [{}])[0].get("titre", "Mémoire"),
                        "url": (h["sources"] or [{}])[0].get("url", ""), "memoire": h["sources"],
-                       "type": "correction" if h.get("origine") == "correction" else "memoire",
+                       "type": "correction" if h.get("origine") in ("correction", "verifie") else "memoire",
                        "texte": f"Déjà vérifié le {h['date']} : « {h['affirmation']} » → {h['verdict']} ({h['note']}/10). "
                                 f"{h.get('preuve') or ' '.join(h['explication'])}"})
         vote = p.get("vote") if isinstance(p.get("vote"), dict) else {}
         # un vote se revérifie toujours sur les données officielles (la mémoire peut confondre vote final et vote séparé)
         parle_vote = str(vote.get("parlement", "")).startswith(("europ", "nation"))
         if parle_vote:  # la mémoire ne sert pas de preuve pour un vote, sauf correction humaine
-            hits = [h for h in hits if h.get("origine") == "correction"]
+            hits = [h for h in hits if h.get("origine") in ("correction", "verifie")]
             pr = [x for x in pr if x["type"] == "correction"]
         texte_p = p.get("citation", "") + " " + p.get("titre_court", "")
-        forte = any(h.get("origine") == "correction" for h in hits) or (
+        forte = any(h.get("origine") in ("correction", "verifie") for h in hits) or (
             any(h.get("preuve") and memoire_proche(h, texte_p) for h in hits) and not parle_vote)
         if forte:
             _maj_phrase(jid, i, detail="Déjà vérifié : on réutilise la mémoire (sans Google)")
@@ -1231,10 +1231,10 @@ def verifier_info(texte: str, jid: str) -> dict:
     for h in hits:
         pr.append({"titre": (h["sources"] or [{}])[0].get("titre", "Mémoire"),
                    "url": (h["sources"] or [{}])[0].get("url", ""), "memoire": h["sources"],
-                   "type": "correction" if h.get("origine") == "correction" else "memoire",
+                   "type": "correction" if h.get("origine") in ("correction", "verifie") else "memoire",
                    "texte": f"Déjà vérifié le {h['date']} : « {h['affirmation']} » → {h['verdict']} ({h['note']}/10). "
                             f"{h.get('preuve') or ' '.join(h['explication'])}"})
-    forte = any(h.get("origine") == "correction" or (h.get("preuve") and memoire_proche(h, texte)) for h in hits)
+    forte = any(h.get("origine") in ("correction", "verifie") or (h.get("preuve") and memoire_proche(h, texte)) for h in hits)
     if forte:
         set_job(jid, step="Déjà vérifié : on réutilise la mémoire", progress=45)
     else:
@@ -1738,6 +1738,15 @@ def _demarrage():
             print(f"historique purgé : {n} scan(s) supprimés", flush=True)
     except Exception as e:
         print("purge historique :", e, flush=True)
+    try:  # faits vérifiés à la main (Claude/Gemini, sources officielles) : importés une fois
+        import faits_verifies
+        cle_ = "faits_verifies_v1"
+        if not officiel._kv(cle_):
+            n = memoire.enregistrer({"phrases": faits_verifies.FAITS}, "", origine="verifie")
+            officiel._kv(cle_, "1")
+            print(f"faits vérifiés importés : {n}", flush=True)
+    except Exception as e:
+        print("faits vérifiés :", e, flush=True)
     officiel.lancer_sync()  # met à jour la base de scrutins (au plus une fois par jour)
 
     def _boucle_sync():  # le serveur peut rester éveillé plusieurs jours : on revérifie toutes les 6 h (1 mise à jour/jour max)

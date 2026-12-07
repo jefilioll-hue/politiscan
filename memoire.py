@@ -95,7 +95,7 @@ def enregistrer(result: dict, video: str = "", origine: str = "ia") -> int:
             if not k or not aff:
                 continue
             row = _exec("SELECT id, origine FROM faits WHERE personne = ? AND affirmation = ?", (k, aff), fetch=True)
-            if row and row[0][1] == "correction":
+            if row and row[0][1] in ("correction", "verifie"):
                 continue  # une correction humaine n'est jamais écrasée par l'IA
             data = (p.get("titre_court", ""), p.get("verdict", ""), p.get("note"),
                     json.dumps(p.get("explication", []), ensure_ascii=False),
@@ -136,7 +136,7 @@ def chercher(personnes: list, texte: str, limite: int = 3) -> list:
             continue
         vus.add(r[2])
         commun = len(cible & mots(r[2] + " " + (r[3] or "")))
-        bonus = (2 if r[0] in cles else 0) + (3 if r[11] == "correction" else 0)
+        bonus = (2 if r[0] in cles else 0) + (3 if r[11] in ("correction", "verifie") else 0)
         if commun >= 3 or (commun >= 2 and bonus):
             scores.append((commun + bonus, r))
     scores.sort(key=lambda x: -x[0])

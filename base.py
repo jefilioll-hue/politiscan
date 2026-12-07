@@ -311,9 +311,15 @@ def scrutins(texte: str, personnes: list, date: str = "", n: int = 2) -> list:
         n = max(n, 5)  # une série d'amendements : on montre plusieurs scrutins
     notes = _classer(ix, texte, date)
     seuil = 5.5 if (date and notes and str(notes[0][1][3])[:7] == str(date)[:7]) else 7.0
-    if not notes or notes[0][0] < seuil:
-        return []
-    return _formater(ix, notes, personnes, n)
+    if notes and notes[0][0] >= seuil:
+        return _formater(ix, notes, personnes, n)
+    # Les titres officiels des amendements ne disent pas leur sujet (« amendement n° 40 de Mme Sas… ») :
+    # avec une date précise, on donne les scrutins de ce jour-là, et l'IA les relie aux articles de presse.
+    if date and len(str(date)) >= 10 and re.search(r"amendement|vot|scrutin|rejet|adopt", texte, re.I):
+        jour = [(1.0, r) for r, _ in ix["lignes"] if str(r[3])[:10] == str(date)[:10]]
+        if jour:
+            return _formater(ix, jour[:8], personnes, 8)
+    return []
 
 
 # mots trop généraux pour reconnaître un vote précis
