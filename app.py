@@ -70,8 +70,19 @@ def score_label(score):
 
 
 # barème : chaque verdict a sa plage de notes
-BAREME = [("globalement exact", 7, 8), ("exact", 9, 10), ("approximatif", 5, 6),
-          ("trompeur", 3, 4), ("inexact", 1, 2), ("faux", 1, 2)]
+BAREME = [("globalement exact", 7, 8), ("plutôt vrai", 7, 8), ("exact", 9, 10), ("vrai", 9, 10),
+          ("approximatif", 5, 6), ("trompeur", 3, 4), ("inexact", 1, 2), ("faux", 1, 2)]
+# libellés affichés
+LIBELLE = {"globalement exact": "Plutôt vrai", "plutôt vrai": "Plutôt vrai", "exact": "Vrai", "vrai": "Vrai",
+           "approximatif": "Approximatif", "trompeur": "Trompeur", "inexact": "Faux", "faux": "Faux"}
+
+
+def libelle(verdict: str) -> str:
+    v = (verdict or "").lower().strip()
+    for nom, _, _ in BAREME:
+        if v.startswith(nom):
+            return LIBELLE[nom]
+    return verdict
 
 
 def calibrer(verdict: str, note):
@@ -93,6 +104,7 @@ def compute_score(result: dict) -> dict:
             n = None
         elif p.get("type") == "fait":
             n = calibrer(p.get("verdict", ""), n)
+            p["verdict"] = libelle(p.get("verdict", ""))
         if p.get("type") == "fait" and isinstance(n, (int, float)):
             p["note"] = max(1, min(10, round(n)))
             notes.append(p["note"])
