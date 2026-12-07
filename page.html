@@ -471,7 +471,7 @@ async function cherche(){
   $("#quires").innerHTML=
     `<div class="card stack"><h3>Votes à l'Assemblée nationale</h3>${votes||`<p class="small mute" style="margin:0">Aucun vote final trouvé sur ce thème depuis 2022. Essaie un autre mot.</p>`}<p class="small mute" style="margin:0">Position majoritaire de chaque groupe, d'après les données officielles de l'Assemblée.</p></div>`+
     `<div class="card stack"><h3>Faits déjà vérifiés</h3>${faits||`<p class="small mute" style="margin:0">Aucun fait vérifié sur ce thème pour l'instant : ils s'ajoutent à chaque scan.</p>`}</div>`+
-    `<div class="card stack"><h3>Discours et interviews officiels</h3>${disc||`<p class="small mute" style="margin:0">Aucun discours trouvé sur vie-publique.fr.</p>`}</div>`;
+    (disc?`<div class="card stack"><h3>Discours et interviews officiels</h3>${disc}</div>`:"");
 }
 const m=location.pathname.match(/^\/f\/([\w-]+)/);
 if(m)poll(m[1]);else if(location.pathname==="/historique")histo();else if(location.pathname==="/qui")qui();else if(location.pathname==="/camps"){camps();setInterval(()=>{if(!document.hidden)camps()},15000)}else home();
