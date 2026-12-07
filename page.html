@@ -159,6 +159,7 @@ label{font-weight:600;display:block;margin-bottom:6px}
   <div id="errblock" class="stack" hidden>
     <p class="small mute" style="margin:0">Solution : envoie le fichier vidéo à la place du lien. Dans Instagram, enregistre le reel (bouton ⋯ puis Télécharger, quand c'est proposé) ou fais un enregistrement d'écran, puis partage-le avec le raccourci « Analyser » ou envoie-le depuis l'accueil.</p>
   </div>
+  <a class="btn" id="relancer" href="/" hidden style="text-align:center;text-decoration:none">Relancer ce scan</a>
   <a class="btn" href="/" style="text-align:center;text-decoration:none">Retour à l'accueil</a>
 </section>
 
@@ -214,7 +215,8 @@ const safeUrl=u=>/^https:\/\//.test(u||"")?u:null;
 const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
 const COL={vert:"var(--vert)",jaune:"var(--jaune)",orange:"var(--orange)",rouge:"var(--rouge)",gris:"var(--gris)"};
 function noteCol(n){if(n==null)return"gris";if(n>=8)return"vert";if(n>=6)return"jaune";if(n>=4)return"orange";return"rouge"}
-function show(id){for(const s of["home","wait","err","fiche","histo","camps","qui"])$("#"+s).hidden=s!==id;
+function majRelancer(){const l=store.get("dernier_lien");const b=$("#relancer");if(b&&l&&/^https:\/\//.test(l)){b.hidden=false;b.href="/scan?code="+encodeURIComponent(code())+"&url="+encodeURIComponent(l)}}
+function show(id){if(id==="err")majRelancer();for(const s of["home","wait","err","fiche","histo","camps","qui"])$("#"+s).hidden=s!==id;
   const t={home:"home",histo:"histo",camps:"camps",qui:"qui"}[id]||"";document.querySelectorAll("#tabs a").forEach(a=>a.classList.toggle("on",a.dataset.t===t))}
 const code=()=>store.get("code")||"";
 const BORD={gauche:"Gauche",droite:"Droite",centre:"Centre",neutre:"Neutre"};
@@ -235,12 +237,13 @@ async function home(){
   try{const last=store.get("dernier_scan");if(last){const jr=await fetch("/api/job/"+encodeURIComponent(last)).then(r=>r.json());
     if(jr&&(jr.status==="running"||jr.status==="queued")&&!$("#reprise")){const a=document.createElement("a");a.id="reprise";a.href="/f/"+last;a.className="btn";a.style.cssText="display:block;text-align:center;text-decoration:none;margin-bottom:12px";a.textContent="⏳ Analyse en cours : reprendre";$("#go").parentNode.insertBefore(a,$("#go"))}}}catch(e){}
   $("#memlink").onclick=e=>{e.preventDefault();location.href="/memoire?code="+encodeURIComponent($("#code").value||store.get("code")||"")};
-  const p=new URLSearchParams(location.search).get("url");if(p)$("#url").value=p;
+  const p=new URLSearchParams(location.search).get("url")||store.get("dernier_lien");if(p)$("#url").value=p;
   $("#go").onclick=async()=>{
     $("#homeerr").textContent="";store.set("code",$("#code").value);
     const r=await fetch("/api/scan",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url:$("#url").value,code:$("#code").value})});
     const j=await r.json().catch(()=>({}));
     if(!r.ok){$("#homeerr").textContent=j.detail||"Erreur";return}
+    store.set("dernier_lien",$("#url").value.trim());
     location.href="/f/"+j.id;
   };
   $("#send").onclick=async()=>{
@@ -313,6 +316,7 @@ async function poll(id){
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)window._wake&&window._wake()});
 async function pollLoop(id){
   store.set("dernier_scan",id);
+  const lk=new URLSearchParams(location.search).get("l");if(lk&&/^https:\/\//.test(lk))store.set("dernier_lien",lk);
   for(;;){
     const r=await fetch("/api/job/"+encodeURIComponent(id)).catch(()=>null);
     const j=r?await r.json().catch(()=>null):null;

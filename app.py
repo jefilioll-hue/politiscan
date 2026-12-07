@@ -1149,7 +1149,8 @@ def onglets():
 def scan_get(url: str = "", code: str = "", refaire: int = 0):
     """Utilisé par le raccourci iPhone : ouvre directement la fiche."""
     check_code(code)
-    return RedirectResponse(f"/f/{start_url(url, bool(refaire))}", status_code=303)
+    from urllib.parse import quote
+    return RedirectResponse(f"/f/{start_url(url, bool(refaire))}?l={quote(url.strip(), safe='')}", status_code=303)
 
 
 @app.post("/api/scan")
