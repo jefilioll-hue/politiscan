@@ -143,7 +143,8 @@ def download(url: str, workdir: Path) -> tuple[Path, dict]:
 
     opts = {
         "outtmpl": str(workdir / "video.%(ext)s"),
-        "format": "best[height<=720][ext=mp4]/best[ext=mp4]/best",
+        "format": "bv*[height<=720]+ba/b[height<=720][acodec!=none]/b[acodec!=none]/best",
+        "merge_output_format": "mp4",
         "quiet": True,
         "noplaylist": True,
         "socket_timeout": 30,
