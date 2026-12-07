@@ -401,10 +401,36 @@ VOTE_NATIONAL = re.compile(r"vot|assembl|d[ée]put|loi\b|lois\b|amendement|proje
                            r"motion|censure|h[ée]micycle|parlement", re.I)
 
 
+# séries Insee vérifiées (titre officiel contrôlé, série toujours mise à jour)
+INSEE = [
+    (re.compile(r"ch[oô]m", re.I), "001688527"),  # Taux de chômage au sens du BIT - Ensemble - France hors Mayotte - CVS
+]
+
+
+def chiffres_insee(texte: str) -> list:
+    out = []
+    for motif, idbank in INSEE:
+        if not motif.search(texte):
+            continue
+        for s in sources.insee_series([idbank], n=8):
+            if "arrêtée" in s["titre"] or not s["valeurs"]:
+                continue
+            vals = " ; ".join(f"{p} : {v.replace('.', ',')}" for p, v in s["valeurs"][:8])
+            out.append({"titre": "Insee — " + s["titre"][:120],
+                        "url": f"https://www.insee.fr/fr/statistiques/serie/{idbank}", "type": "officiel",
+                        "texte": f"Série officielle Insee « {s['titre']} » (unité : {s['unite']}). "
+                                 f"Dernières valeurs, de la plus récente à la plus ancienne : {vals}."})
+    return out
+
+
 def preuves(citation: str, requete: str, personnes: list, vote: dict | None = None) -> list:
     vote = vote or {}
     out = []
     texte = citation + " " + requete
+    try:
+        out += chiffres_insee(texte)
+    except Exception as e:
+        ETAT["erreurs"].append("insee : " + str(e)[:120])
     if str(vote.get("parlement", "")).startswith("nation") or (
             VOTE_NATIONAL.search(texte) and not str(vote.get("parlement", "")).startswith("europ")):
         out += scrutins(texte, personnes, vote.get("date") or "")
