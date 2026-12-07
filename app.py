@@ -456,7 +456,51 @@ def llm_json(prompt: str, jid: str) -> dict:
     raise RuntimeError("Tous les modèles IA ont échoué. " + " | ".join(e[:90] for e in errors))
 
 
+def lire_sous_titres(video: Path, jid: str) -> str:
+    """Vidéo sans piste audio : on lit les sous-titres incrustés dans l'image (images -> Gemini, quota gratuit)."""
+    if not GEMINI_KEY:
+        return ""
+    set_job(jid, step="Pas de son : lecture des sous-titres de la vidéo", progress=15)
+    try:
+        d = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(video)],
+                           capture_output=True, text=True, timeout=60).stdout.strip()
+        duree = min(float(d or 30), float(MAX_SECONDS))
+    except Exception:
+        duree = 30.0
+    pas = max(1.2, duree / 45)  # au plus ~45 images
+    dossier = video.parent / "sous_titres"
+    dossier.mkdir(exist_ok=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-t", str(MAX_SECONDS), "-vf",
+                    f"fps=1/{pas:.2f},scale=480:-2", "-q:v", "5", str(dossier / "f%03d.jpg")], check=True, timeout=300)
+    images = sorted(dossier.glob("f*.jpg"))[:48]
+    if not images:
+        return ""
+    from google import genai
+    from google.genai import types
+    client = genai.Client(api_key=GEMINI_KEY, http_options={"timeout": 60000})
+    parts = [types.Part.from_bytes(data=f.read_bytes(), mime_type="image/jpeg") for f in images]
+    consigne = (f"Ces images sont des captures successives (une toutes les {pas:.1f} secondes) d'une vidéo en français "
+                "dont les sous-titres sont incrustés. Recopie fidèlement ces sous-titres, dans l'ordre, en texte brut. "
+                "Les sous-titres défilent : ne répète pas ce qui est déjà écrit sur l'image précédente. "
+                "N'ajoute rien, n'invente rien. S'il n'y a aucun sous-titre lisible, réponds uniquement : AUCUN.")
+    for model in modeles_gemini():
+        try:
+            r = client.models.generate_content(model=model, contents=[consigne] + parts)
+            t = (r.text or "").strip()
+            return "" if t.upper().startswith("AUCUN") else t
+        except Exception as e:
+            log(jid, f"sous-titres {model} : {str(e)[:150]}")
+    return ""
+
+
 def transcribe(video: Path, jid: str) -> str:
+    if not a_audio(video):
+        texte = lire_sous_titres(video, jid)
+        if len(texte) >= 60:
+            log(jid, f"sous-titres lus ({len(texte)} caractères)")
+            return texte
+        raise RuntimeError("Cette vidéo n'a pas de son accessible et aucun sous-titre lisible. "
+                           "Enregistre-la sur ton iPhone puis envoie-la avec « Envoyer et scanner ».")
     set_job(jid, step="Transcription de l'audio", progress=15)
     audio = video.with_name("audio.mp3")
     r_ff = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-t", str(MAX_SECONDS),
