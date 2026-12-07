@@ -699,30 +699,39 @@ def _requetes(citation: str, personnes: list) -> list:
 def chasse(citation: str, personnes: list, max_pages: int = 5) -> list:
     """Dernier recours gratuit pour un fait resté sans verdict : 3 formulations, 2 moteurs, plus de pages lues."""
     cible = mots(citation + " " + " ".join(personnes))
+    import time as _t
     cands = []
-    for q in _requetes(citation, personnes):
-        cands += recherche(q, n=6)
-        cands += recherche(q, n=5, officiel=True)
-        cands += recherche(q, n=4, officiel=2)
-        cands += recherche(q, n=4, officiel=3)
-    if len(cands) < 6:
-        for q in _requetes(citation, personnes)[:2]:
-            cands += recherche_ddg(q, n=6)
+    reqs = _requetes(citation, personnes)
+    for k, q in enumerate(reqs):  # Bing : quelques requêtes espacées (trop d'un coup = blocage)
+        cands += recherche(q, n=8)
+        if k == 0:
+            cands += recherche(q, n=5, officiel=True)
+        _t.sleep(0.6)
+    for q in reqs[:2]:  # DuckDuckGo toujours en complément
+        cands += recherche_ddg(q, n=8)
+        _t.sleep(0.6)
+    try:  # Wikipédia en dernier filet
+        cands += [{"titre": w.get("titre", ""), "url": w.get("url", ""), "extrait": (w.get("texte_complet") or "")[:400]}
+                  for w in wikipedia(reqs[1] if len(reqs) > 1 else citation)]
+    except Exception:
+        pass
     vus, notes = set(), []
     for c in cands:
         if c["url"] in vus or "news.google.com" in c["url"]:
             continue
         vus.add(c["url"])
         pert = len(cible & mots(c["titre"] + " " + c["extrait"]))
-        if pert >= 2:
-            notes.append((fiabilite(c["url"]) * 10 + pert, c))
+        if pert >= 1:
+            notes.append((pert * 3 + fiabilite(c["url"]) * 4, c))
     choisis = [c for _, c in sorted(notes, key=lambda x: -x[0])[:max_pages]]
+    if not cands:
+        ERRORS.append("chasse : aucun résultat des moteurs")
     with ThreadPoolExecutor(max_workers=3) as ex:
         textes = list(ex.map(lambda c: lire_page(c["url"], secours=True), choisis))
     out = []
     for c, t in zip(choisis, textes):
         ps = passages(t, cible, n=3, taille=500) if t else []
-        texte = " […] ".join(ps) if ps else c["extrait"][:400]
+        texte = " […] ".join(ps) if ps else (c["extrait"] or "")[:400]
         if texte:
             out.append({"titre": c["titre"], "url": c["url"], "type": "officiel" if fiabilite(c["url"]) == 3 else "web",
                         "texte": texte})

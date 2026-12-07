@@ -487,6 +487,7 @@ function render(d,id){
     ${p.pourquoi?`<div class="proof" style="border-color:var(--accent)"><b>Pourquoi ce choix ?</b> ${esc(p.pourquoi)}</div>`:""}
     ${p.preuve?`<div class="proof">La source dit : « ${esc(p.preuve)} »${p.preuve_source&&safeUrl(p.preuve_source.url)?` <a href="${esc(p.preuve_source.url)}">${esc(sitename(p.preuve_source.url))}</a>`:""}</div>`:""}
     ${srcList(p.sources)}
+    ${p.note==null?`<button class="small refbtn" data-i="${ph.indexOf(p)}" style="padding:8px 12px;width:auto;font-size:14px">🔎 Relancer la recherche</button><div class="small mute refstat" data-i="${ph.indexOf(p)}"></div>`:""}
     <button class="ghost small fixbtn" data-i="${ph.indexOf(p)}" style="padding:8px 12px;width:auto;font-size:14px">Signaler une erreur</button>
     <form class="fixform stack" data-i="${ph.indexOf(p)}" hidden>
       <label>Le bon verdict<select name="verdict" style="font:16px var(--body);width:100%;padding:10px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink)">${["Vrai","Plutôt vrai","Approximatif","Trompeur","Faux","Invérifiable"].map(v=>`<option>${v}</option>`).join("")}</select></label>
@@ -536,6 +537,19 @@ function render(d,id){
   if(safeUrl(m.lien))html+=`<p class="small mute" style="text-align:center">Une vidéo déjà analysée rouvre cette fiche sans refaire de calcul. <a href="/scan?refaire=1&code=${encodeURIComponent(code()||new URLSearchParams(location.search).get("code")||"")}&url=${encodeURIComponent(m.lien)}">Refaire l'analyse</a></p>`;
   F.innerHTML=html;
   $("#img").onclick=()=>partagerImage(d,faits,$("#img"));
+  document.querySelectorAll(".refbtn").forEach(b=>b.onclick=async()=>{
+    const st=document.querySelector(`.refstat[data-i="${b.dataset.i}"]`);b.disabled=true;b.textContent="Recherche en cours…";
+    try{
+      const r=await fetch("/api/refaire_fait",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:code(),scan:id,i:+b.dataset.i})});
+      const j=await r.json();if(!r.ok)throw new Error(j.detail||"Erreur");
+      for(let k=0;k<150;k++){await new Promise(z=>setTimeout(z,2000));
+        const jr=await fetch("/api/job/"+j.id).then(x=>x.json());
+        if(st)st.textContent=jr.step||"";
+        if(jr.status==="done"){
+          if(jr.result&&jr.result.trouve){const f=await fetch("/api/job/"+id).then(x=>x.json());render(f.result,id);return}
+          b.textContent="Toujours rien de sûr : réessaie plus tard";b.disabled=false;if(st)st.textContent="Aucune source assez précise trouvée pour trancher.";return}
+        if(jr.status==="error")throw new Error(jr.error||"Erreur")}
+    }catch(e){b.disabled=false;b.textContent="🔎 Relancer la recherche";if(st)st.textContent=e.message}});
   document.querySelectorAll(".fixbtn").forEach(b=>b.onclick=()=>{const f=document.querySelector(`.fixform[data-i="${b.dataset.i}"]`);f.hidden=!f.hidden});
   document.querySelectorAll(".fixform").forEach(f=>f.onsubmit=async e=>{e.preventDefault();
     const btn=f.querySelector("button");btn.textContent="Enregistrement…";btn.disabled=true;

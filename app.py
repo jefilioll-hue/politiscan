@@ -423,7 +423,28 @@ def modeles_groq() -> list:
     return liste
 
 
-def llm_json(prompt: str, jid: str) -> dict:
+def llm_json(prompt: str, jid: str, attendre: int = 0) -> dict:
+    """attendre > 0 : si tous les modèles sont en pause, on attend (jusqu'à `attendre` secondes au total) et on réessaie."""
+    fin = time.time() + attendre
+    while True:
+        try:
+            return _llm_json(prompt, jid)
+        except RuntimeError as e:
+            if "Aucune clé" in str(e):
+                raise
+            prochains = [t for t in COOLDOWN.values() if t > time.time()]
+            dispo = min(prochains) if prochains else time.time() + 20
+            if dispo > fin:
+                raise
+            attente = max(5, min(dispo - time.time() + 1, fin - time.time()))
+            log(jid, f"IA en pause (quota) : nouvel essai dans {int(attente)} s")
+            with LOCK:
+                if jid in JOBS:
+                    JOBS[jid]["step"] = f"Quota IA atteint : on attend {int(attente)} s puis on réessaie"
+            time.sleep(attente)
+
+
+def _llm_json(prompt: str, jid: str) -> dict:
     chain = []
     if GEMINI_KEY:
         chain += [("gemini", m) for m in modeles_gemini()]
@@ -442,7 +463,7 @@ def llm_json(prompt: str, jid: str) -> dict:
                 JOBS.get(jid, {}).setdefault("modeles", []).append(model)
             return data
         except QuotaError:
-            COOLDOWN[model] = time.time() + 15 * 60
+            COOLDOWN[model] = time.time() + (75 if prov == "groq" else 15 * 60)  # Groq : limite par minute
             errors.append(f"{model} : quota atteint")
         except Exception as e:
             m_ = str(e).lower()
@@ -953,14 +974,14 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     set_job(jid, step="Vérification et notation des faits", progress=78)
     verdicts = {}
     paquets = [faits_idx[k:k + 3] for k in range(0, len(faits_idx), 3)]
-    def juger(paquets):
+    def juger(paquets, attendre=0):
         for n, paquet in enumerate(paquets):
             for i_ in paquet:
                 _maj_phrase(jid, i_, etat="analyse", detail="Lecture des preuves et notation…")
             try:
                 v = llm_json(PROMPT_FAITS.format(today=time.strftime("%d/%m/%Y"), meta=meta_txt,
                                                  transcript=transcript[:2500],
-                                                 items="\n\n".join(lignes[i] for i in paquet)), jid)
+                                                 items="\n\n".join(lignes[i] for i in paquet)), jid, attendre=attendre)
                 recus = dicts(v.get("faits"))
                 for pos, x in enumerate(recus):
                     i = as_int(x.get("index"))
@@ -996,7 +1017,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         anciens = {i: verdicts.get(i) for i in a_rejuger}
         for i in a_rejuger:
             verdicts.pop(i, None)
-        juger([[i] for i in a_rejuger])
+        juger([[i] for i in a_rejuger], attendre=150)
         for i in a_rejuger:
             if invalide(i):
                 if anciens[i]:
@@ -1029,7 +1050,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         log(jid, f"2e passe Google : {len(trouves)}/{len(restants)} faits avec de nouvelles preuves")
         if trouves:
             ids = [i for i, _ in trouves]
-            juger([ids[k:k + 3] for k in range(0, len(ids), 3)])
+            juger([ids[k:k + 3] for k in range(0, len(ids), 3)], attendre=150)
     # ---- dernier recours gratuit : « chasse » (3 formulations, 2 moteurs, plus de pages) pour les faits encore sans verdict
     encore = [i for i in faits_idx if invalide(i)][:5]
     if encore:
@@ -1055,12 +1076,13 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                 preuves_par[i].append(pv)
                 lignes[i] = lignes[i].replace("\n   (aucune preuve trouvée)", "") + \
                     f"\n   {code} ({sources.domaine(pv.get('url', ''))}) : {pv['titre'][:120]} — {pv['texte'][:1200]}"
-        log(jid, f"chasse : {len(trouves2)}/{len(encore)} faits avec de nouvelles pages")
+        log(jid, f"chasse : {len(trouves2)}/{len(encore)} faits avec de nouvelles pages ; erreurs : {sources.ERRORS[-4:]}")
+        sources.ERRORS.clear()
         if trouves2:
             anc = {i: verdicts.get(i) for i, _ in trouves2}
             for i, _ in trouves2:
                 verdicts.pop(i, None)
-            juger([[i] for i, _ in trouves2])
+            juger([[i] for i, _ in trouves2], attendre=150)
             for i, _ in trouves2:
                 if invalide(i):
                     if anc[i]:
@@ -1214,7 +1236,7 @@ def verifier_info(texte: str, jid: str) -> dict:
     set_job(jid, step="Lecture des preuves et notation", progress=75)
     v = llm_json(PROMPT_FAITS.format(today=time.strftime("%d/%m/%Y"),
                                      meta="Vérification d'une affirmation isolée, sans vidéo.",
-                                     transcript="(aucune vidéo)", items=txt), jid)
+                                     transcript="(aucune vidéo)", items=txt), jid, attendre=150)
     x = (dicts(v.get("faits")) or [{}])[0]
 
     def src(codes):
@@ -1268,6 +1290,35 @@ def run_factcheck(jid: str, texte: str):
     except Exception as e:
         import traceback
         log(jid, "ERREUR fact check : " + str(e)[:500] + "\n" + traceback.format_exc()[-800:])
+        set_job(jid, status="error", error=str(e)[:300], blocked=False)
+
+
+def run_refaire_fait(jid: str, sid: str, i: int):
+    """Relance la recherche pour UN fait resté invérifiable d'une fiche, et met la fiche à jour si un verdict est trouvé."""
+    try:
+        res = memoire.scan(sid)
+        if not res:
+            raise RuntimeError("Fiche introuvable.")
+        ph = res.get("phrases") or []
+        if not (0 <= i < len(ph)):
+            raise RuntimeError("Fait introuvable.")
+        p = ph[i]
+        r = verifier_info(p.get("citation", ""), jid)
+        f = r.get("fait") or {}
+        trouve = f.get("note") is not None or f.get("type") == "opinion"
+        if trouve:
+            for k in ("verdict", "note", "explication", "correction", "pourquoi", "preuve", "sans_preuve", "sources",
+                      "type_source"):
+                if k in f:
+                    p[k] = f[k]
+            if f.get("type") == "opinion":
+                p["type"] = "opinion"
+            res = compute_score(res)
+            memoire.enregistrer_scan(sid, res, (res.get("meta") or {}).get("lien", ""))
+        set_job(jid, status="done", step="Terminé", progress=100,
+                result={"trouve": trouve, "fait": f, "scan": sid})
+    except Exception as e:
+        log(jid, "ERREUR refaire : " + str(e)[:300])
         set_job(jid, status="error", error=str(e)[:300], blocked=False)
 
 
@@ -1438,6 +1489,19 @@ async def scan_post(request: Request):
     body = await request.json()
     check_code(body.get("code", ""))
     return {"id": start_url(body.get("url", ""), bool(body.get("refaire")))}
+
+
+@app.post("/api/refaire_fait")
+async def refaire_fait(request: Request):
+    b = await request.json()
+    check_code(b.get("code", ""))
+    sid = str(b.get("scan") or "")
+    i = as_int(b.get("i"))
+    if not re.fullmatch(r"[\w-]{4,40}", sid) or i is None:
+        raise HTTPException(400, "Demande invalide.")
+    jid = new_job("refaire")
+    threading.Thread(target=run_refaire_fait, args=(jid, sid, i), daemon=True).start()
+    return {"id": jid}
 
 
 @app.post("/api/factcheck")
