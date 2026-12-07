@@ -960,9 +960,7 @@ def diag_pe(code: str = "", date: str = "2026-09-16", ref: str = "A10-0200/2026"
     du_rapport = [v for v in votes if ref in v["libelle"]]
     rap = sources.paragraphes_rapport(ref) or {}
     return JSONResponse({"votes_seance": len(votes), "votes_rapport": len(du_rapport),
-                         "exemples": [{"libelle": v["libelle"], "totaux": {k: d["nombre"] for k, d in v["res"].items()},
-                                       "bardella": [k for k, d in v["res"].items()
-                                                    if any("bardella" in sources.norm(n) for n in d["noms"])]}
+                         "exemples": [{"libelle": v["libelle"], "totaux": {k: d["nombre"] for k, d in v["res"].items()}}
                                       for v in du_rapport[:12]],
                          "paragraphes": len(rap.get("paras", {})),
                          "para_exemple": {k: v[:160] for k, v in list(rap.get("paras", {}).items())[:4]},

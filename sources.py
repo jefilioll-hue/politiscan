@@ -184,37 +184,39 @@ def _tag(el) -> str:
 
 
 def releve_seance(date: str) -> list:
-    """Votes nominatifs officiels d'une séance (PV-10-AAAA-MM-JJ-RCV_FR.xml) : libellé, totaux, noms par position."""
+    """Votes nominatifs officiels d'une séance, via l'API Open Data du Parlement européen."""
+    def ids(lst):
+        return {str(x).rsplit("/", 1)[-1] for x in (lst or [])}
+
     def charger():
-        import xml.etree.ElementTree as ET
-        url = f"https://www.europarl.europa.eu/doceo/document/PV-10-{date}-RCV_FR.xml"
+        url = f"https://data.europarl.europa.eu/api/v2/meetings/MTG-PL-{date}/decisions"
         try:
-            r = httpx.get(url, timeout=40, follow_redirects=True, headers={"User-Agent": UA})
+            r = httpx.get(url, timeout=60, follow_redirects=True,
+                          headers={"User-Agent": "PolitiScan/1.0", "Accept": "application/ld+json"},
+                          params={"format": "application/ld+json"})
             if r.status_code != 200:
-                ERRORS.append(f"relevé PE {date} HTTP {r.status_code}")
+                ERRORS.append(f"API PE {date} HTTP {r.status_code}")
                 return []
-            root = ET.fromstring(r.content)
+            data = r.json().get("data", [])
         except Exception as e:
-            ERRORS.append("relevé PE : " + str(e)[:120])
+            ERRORS.append("API PE : " + str(e)[:120])
             return []
         votes = []
-        for v in root.iter():
-            if not _tag(v).endswith("RollCallVote.Result"):
+        for d in data:
+            if "number_of_votes_favor" not in d and "had_voter_favor" not in d:
                 continue
-            desc = ""
+            lab = d.get("activity_label") or {}
+            lib = lab.get("fr") or lab.get("en") or ""
+            if not lib:
+                ref = (d.get("referenceText") or {}).get("en", "")
+                head = (d.get("headingLabel") or {}).get("fr", "")
+                lib = f"{head} {ref}".strip()
             res = {}
-            for c in v:
-                t = _tag(c)
-                if t.endswith("Description.Text"):
-                    desc = " ".join("".join(c.itertext()).split())
-                for cle, mot in (("POUR", "Result.For"), ("CONTRE", "Result.Against"), ("ABSTENTION", "Result.Abstention")):
-                    if t.endswith(mot):
-                        noms = [" ".join((e.text or "").split()) for e in c.iter() if _tag(e).endswith("Member.Name")]
-                        res[cle] = {"nombre": int(c.get("Number") or len(noms)), "noms": noms}
-            if desc:
-                votes.append({"id": v.get("Identifier", ""), "libelle": desc, "res": res})
-        if not votes:
-            ERRORS.append(f"relevé PE {date} : format inattendu")
+            for cle, k in (("POUR", "favor"), ("CONTRE", "against"), ("ABSTENTION", "abstention")):
+                res[cle] = {"nombre": int(d.get(f"number_of_votes_{k}") or len(d.get(f"had_voter_{k}") or [])),
+                            "ids": ids(d.get(f"had_voter_{k}"))}
+            issue = str(d.get("decision_outcome", "")).rsplit("/", 1)[-1]
+            votes.append({"id": d.get("notation_votingId", ""), "libelle": lib, "res": res, "issue": issue})
         return votes
     return _cache(("rcv", date), charger)
 
@@ -227,13 +229,14 @@ def paragraphes_rapport(reference: str) -> dict:
     url = f"https://www.europarl.europa.eu/doceo/document/{m.group(1)}-{m.group(2)}-{m.group(4)}-{m.group(3)}_FR.html"
 
     def charger():
-        texte = lire_page(url)
+        texte = lire_page(url, secours=True)
         if not texte:
             ERRORS.append(f"rapport {reference} illisible")
             return {}
         paras, cle_cour = {}, None
         for ligne in texte.split("\n"):
             ligne = ligne.strip()
+            ligne = re.sub(r"^[>*#\-\s]+", "", ligne.replace("**", "").replace("__", ""))
             mm = re.match(r"^(\d{1,3}|[A-Z]{1,3})\.\s+(.*)", ligne)
             if mm:
                 cle_cour = mm.group(1)
@@ -244,15 +247,15 @@ def paragraphes_rapport(reference: str) -> dict:
     return _cache(("rapport", reference), charger)
 
 
-def votes_paragraphes(reference: str, date: str, citation: str, personnes: list, membres_partis: dict, n: int = 4) -> list:
-    """Votes paragraphe par paragraphe du rapport, rapprochés de l'affirmation."""
+def votes_paragraphes(reference: str, date: str, citation: str, cibles: dict, partis: dict, n: int = 4) -> list:
+    """Votes paragraphe par paragraphe du rapport, rapprochés de l'affirmation.
+    cibles : {id_eurodéputé: "Prénom NOM"} ; partis : {"RN": {ids}}"""
     seance = [v for v in releve_seance(date) if reference in v["libelle"]]
     if not seance:
         return []
     rap = paragraphes_rapport(reference) or {}
     paras = rap.get("paras", {})
     cible = mots(citation)
-    noms = {norm(p).split()[-1] for p in personnes if p and len(p.split()) >= 2}
     scored = []
     for v in seance:
         lib = v["libelle"]
@@ -271,51 +274,43 @@ def votes_paragraphes(reference: str, date: str, citation: str, personnes: list,
         if score < 2 and out:
             break
         r = v["res"]
-        pour, contre, abst = (r.get(k, {}).get("nombre", "?") for k in ("POUR", "CONTRE", "ABSTENTION"))
+        pour, contre, abst = (r.get(k, {}).get("nombre", 0) for k in ("POUR", "CONTRE", "ABSTENTION"))
         positions = []
-        for pos, d in r.items():
-            for nom in d["noms"]:
-                if any(x and x in norm(nom) for x in noms):
-                    positions.append(f"{nom} a voté {pos}")
+        for mid, nom in cibles.items():
+            pos = next((k for k, d in r.items() if mid in d["ids"]), "n'a pas voté")
+            positions.append(f"{nom} a voté {pos}")
         partis_txt = ""
-        for parti, membres in membres_partis.items():
-            cpt = {}
-            for pos, d in r.items():
-                c = sum(1 for nom in d["noms"] if norm(nom).split()[-1:] and norm(nom).split()[-1] in membres)
-                if c:
-                    cpt[pos] = c
+        for parti, ids_ in partis.items():
+            cpt = {k: len(ids_ & d["ids"]) for k, d in r.items() if ids_ & d["ids"]}
             if cpt:
                 partis_txt += f" Élus {parti} : " + ", ".join(f"{c} {p}" for p, c in cpt.items()) + "."
-        ecart = (f" Écart : {abs(pour - contre)} voix." if isinstance(pour, int) and isinstance(contre, int) else "")
-        out.append({"titre": f"Parlement européen, relevé officiel du {date} : {v['libelle']}",
-                    "url": f"https://www.europarl.europa.eu/doceo/document/PV-10-{date}-RCV_FR.html",
+        out.append({"titre": f"Parlement européen, vote officiel du {date} : {v['libelle']}",
+                    "url": f"https://howtheyvote.eu/votes/{v['id']}" if v.get("id") else rap.get("url", ""),
                     "type": "vote",
-                    "texte": f"Vote nominatif officiel du {date}, {v['libelle']}. "
-                             + (f"Texte voté : « {texte_para[:500]} ». " if texte_para else "")
-                             + f"Résultat : {pour} pour, {contre} contre, {abst} abstentions.{ecart} "
-                             + ("; ".join(positions) + "." if positions else "Les personnes citées n'apparaissent pas dans ce vote.")
-                             + partis_txt})
+                    "texte": f"Vote nominatif officiel du {date}, {v['libelle']} ({v.get('issue', '')}). "
+                             + (f"Texte du paragraphe voté : « {texte_para[:600]} ». " if texte_para
+                                else "Texte du paragraphe indisponible. ")
+                             + f"Résultat : {pour} pour, {contre} contre, {abst} abstentions. Écart : {abs(pour - contre)} voix. "
+                             + "; ".join(positions) + "." + partis_txt})
     return out
 
 
-def membres_par_parti(vote_id, partis: set) -> dict:
-    """Noms de famille des élus de chaque parti national cité (ex. RN), d'après HowTheyVote."""
-    if not partis:
-        return {}
+def membres(vote_id) -> list:
+    """Eurodéputés (id officiel, nom, parti national) d'après un vote HowTheyVote."""
     def charger():
         try:
             d = httpx.get(f"https://howtheyvote.eu/api/votes/{vote_id}", timeout=20, headers={"User-Agent": UA}).json()
         except Exception:
-            return {}
-        out = {}
+            return []
+        out = []
         for mv in d.get("member_votes", []):
             m = mv.get("member", {})
             np_ = m.get("national_party") or {}
-            for p in partis:
-                if p in (norm(np_.get("short_label", "")), norm(np_.get("label", ""))):
-                    out.setdefault(np_.get("short_label") or p.upper(), set()).add(norm(m.get("last_name", "")).split()[-1])
+            out.append({"id": str(m.get("id")), "nom": f"{m.get('first_name', '')} {m.get('last_name', '')}",
+                        "last": norm(m.get("last_name", "")), "parti": np_.get("short_label") or "",
+                        "parti_long": norm(np_.get("label", ""))})
         return out
-    return _cache(("partis", vote_id, tuple(sorted(partis))), charger)
+    return _cache(("membres", vote_id), charger)
 
 
 def votes_europeens(sujet_en: str, personnes: list, date: str = "", n: int = 5, citation: str = "") -> list:
@@ -354,9 +349,15 @@ def votes_europeens(sujet_en: str, personnes: list, date: str = "", n: int = 5, 
         res = [r for r in ex.map(lambda vid: _texte_vote(vid, personnes), choisis) if r]
     # votes paragraphe par paragraphe du meilleur rapport trouvé (relevé officiel de la séance)
     if res and citation and res[0].get("reference") and res[0].get("date"):
-        partis = {norm(p) for p in personnes if p and len(p.split()) == 1}
-        membres = membres_par_parti(res[0]["vid"], partis)
-        res = votes_paragraphes(res[0]["reference"], res[0]["date"], citation, personnes, membres) + res[:2]
+        mbs = membres(res[0]["vid"])
+        noms = {norm(p).split()[-1] for p in personnes if p and len(p.split()) >= 2}
+        partis_cites = {norm(p) for p in personnes if p and len(p.split()) == 1}
+        cibles = {m["id"]: m["nom"] for m in mbs if m["last"] in noms}
+        partis = {}
+        for m in mbs:
+            if partis_cites & {norm(m["parti"]), m["parti_long"]} or (m["id"] in cibles and m["parti"]):
+                partis.setdefault(m["parti"] or "?", set()).add(m["id"])
+        res = votes_paragraphes(res[0]["reference"], res[0]["date"], citation, cibles, partis) + res[:2]
     return res
 
 
@@ -409,16 +410,26 @@ def wikipedia(query: str, n: int = 1) -> list:
 
 
 # ---------------------------------------------------------------- 4. lecture des pages + passages
-def lire_page(url: str) -> str:
+def lire_page(url: str, secours: bool = False) -> str:
     try:
         r = httpx.get(url, timeout=12, follow_redirects=True,
                       headers={"User-Agent": UA, "Accept-Language": "fr-FR,fr;q=0.9"})
-        if r.status_code != 200 or "html" not in r.headers.get("content-type", "html"):
-            return ""
-        import trafilatura
-        return trafilatura.extract(r.text, include_comments=False, include_tables=True, favor_precision=True) or ""
+        if r.status_code == 200 and "html" in r.headers.get("content-type", "html"):
+            import trafilatura
+            t = trafilatura.extract(r.text, include_comments=False, include_tables=True, favor_precision=False) or ""
+            if len(t) > 200:
+                return t
     except Exception:
-        return ""
+        pass
+    if secours:  # page protégée contre les robots : lecteur public en secours
+        try:
+            r = httpx.get("https://r.jina.ai/" + url, timeout=45, headers={"Accept": "text/plain"})
+            if r.status_code == 200:
+                return r.text
+            ERRORS.append(f"lecteur secours HTTP {r.status_code}")
+        except Exception as e:
+            ERRORS.append("lecteur secours : " + str(e)[:100])
+    return ""
 
 
 def passages(texte: str, cible: set, n: int = 2, taille: int = 420) -> list:
