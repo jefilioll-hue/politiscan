@@ -196,7 +196,8 @@ def enregistrer_scan(sid: str, result: dict, lien: str = ""):
     faux = sum(1 for p in faits if p["note"] <= 4)
     vrais = sum(1 for p in faits if p["note"] >= 7)
     bord = bord_normalise((result.get("orientation") or {}).get("bord", ""))
-    args = (time.time(), result.get("titre", ""), result.get("orateur", ""), lien, sc.get("valeur"),
+    args = (time.time(), result.get("titre", ""), result.get("orateur", ""), lien,
+            None if sc.get("insuffisant") else sc.get("valeur"),
             sc.get("label", ""), sc.get("couleur", ""), bord, len(faits), faux, vrais,
             json.dumps(result, ensure_ascii=False))
     if _exec("SELECT id FROM scans WHERE id = ?", (sid,), fetch=True):

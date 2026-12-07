@@ -336,6 +336,7 @@ function render(d,id){
     <div class="scorebox"><div class="big">${S.valeur==null?"–":esc(String(S.valeur).replace(".",","))}<small>/10</small></div><span class="pill c-${esc(S.couleur)}">${esc(S.label)}</span></div>
     <div class="bars" aria-label="Note de chaque phrase">${ph.map(p=>p.note==null?`<span class="off" title="Hors note"></span>`:`<span style="height:${p.note*10}%;background:${COL[noteCol(p.note)]}" title="${esc(p.titre_court)} : ${p.note}/10"></span>`).join("")}</div>
     <div class="small mute">${S.nb_phrases} phrases : ${S.nb_notees} notées, ${S.nb_phrases-S.nb_notees} hors note</div>
+    ${S.insuffisant?`<div class="small" style="color:var(--orange)">Note calculée sur seulement ${S.nb_notees} fait${S.nb_notees>1?"s":""} vérifié${S.nb_notees>1?"s":""} sur ${S.nb_faits} : pas assez de preuves pour juger la vidéo dans son ensemble.</div>`:""}
   </div>`;
   if(d.a_verifier&&d.a_verifier.titre)html+=`<div class="card verif stack"><div class="small" style="color:color-mix(in srgb,var(--jaune) 70%,var(--ink));font-weight:700">À vérifier</div><h3>${esc(d.a_verifier.titre)}</h3><div class="mute">${esc(d.a_verifier.resume)}</div></div>`;
 

@@ -119,6 +119,10 @@ def compute_score(result: dict) -> dict:
             p["note"] = None
     score = round(sum(notes) / len(notes), 1) if notes else None
     label, couleur = score_label(score)
+    nb_faits = sum(1 for p in result["phrases"] if p.get("type") == "fait")
+    insuffisant = bool(nb_faits) and (len(notes) < 2 or len(notes) / nb_faits < 0.4)
+    if insuffisant:
+        label, couleur = "Pas assez de preuves", "gris"
     result["score"] = {
         "valeur": score,
         "label": label,
@@ -126,6 +130,8 @@ def compute_score(result: dict) -> dict:
         "formule": (f"{score} = ({' + '.join(map(str, notes))}) ÷ {len(notes)}" if notes else "Aucun fait vérifiable"),
         "nb_phrases": len(result.get("phrases", [])),
         "nb_notees": len(notes),
+        "nb_faits": nb_faits,
+        "insuffisant": insuffisant,
     }
     return result
 
@@ -441,7 +447,8 @@ Réponds uniquement en JSON :
 {{"politique": true, "titre": "phrase la plus marquante, 8 à 20 mots", "orateur": "nom ou 'Voix non identifiée'",
 "format": "ex : Analyse face caméra sur les sondages", "resume": "3 phrases",
 "phrases": [{{"citation": "...", "titre_court": "5 à 8 mots", "type": "fait|opinion|hors_note", "requete": "...",
-  "personnes": ["Nom Prénom des personnalités ou partis dont parle la phrase, ex : Jordan Bardella, RN"]}}],
+  "personnes": ["Nom Prénom des personnalités ou partis dont parle la phrase, ex : Jordan Bardella, RN"],
+  "vote": {{"parlement": "europeen|national|aucun", "sujet_en": "mots-clés EN ANGLAIS du titre officiel du vote, ex : women's health menstrual products", "date": "AAAA-MM-JJ ou vide"}}}}],
 "question_principale": "question politique en une phrase",
 "orientation": {{"bord": "gauche|centre|droite|neutre", "raison": "1 phrase factuelle : quel camp le message défend ou attaque"}},
 "requete_positions": "requête pour trouver les positions des partis sur cette question"}}
@@ -453,7 +460,10 @@ Contexte (début de la transcription) : « {transcript} »
 
 Affirmations factuelles à juger, chacune avec ses PREUVES numérotées :
 - [M..] = mémoire de l'application (faits déjà vérifiés) ; [C..] = CORRECTION HUMAINE, prioritaire sur tout le reste
-- [F..] = fact-check publié par un média ; [O..] = source officielle ; [W..] = article ou page web
+- [F..] = fact-check publié par un média ; [V..] = vote officiel nominatif (qui a voté quoi) ;
+  [O..] = source officielle ; [W..] = article ou page web
+- Un vote [V..] ne prouve une affirmation que s'il porte bien sur le même texte (sujet et date proches) ;
+  sinon ignore-le.
 {items}
 
 Règles :
@@ -562,14 +572,15 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                                 f"{h.get('preuve') or ' '.join(h['explication'])}"})
         forte = any(h.get("origine") == "correction" for h in hits) or any(h.get("preuve") for h in hits)
         if not forte:
-            pr += sources.preuves(p.get("citation", ""), p.get("requete", ""), noms)
+            vote = p.get("vote") if isinstance(p.get("vote"), dict) else {}
+            pr += sources.preuves(p.get("citation", ""), p.get("requete", ""), noms, vote=vote)
         with LOCK:
             fini[0] += 1
             JOBS.get(jid, {})["progress"] = 40 + int(35 * fini[0] / max(1, len(faits_idx)))
         if hits:
             _maj_phrase(jid, i, etat="memoire", verdict=hits[0]["verdict"], note=hits[0]["note"])
         else:
-            nb_off = sum(1 for x in pr if x["type"] in ("officiel", "factcheck"))
+            nb_off = sum(1 for x in pr if x["type"] in ("officiel", "factcheck", "vote"))
             _maj_phrase(jid, i, etat="sources", sources=len(pr), officielles=nb_off,
                         factcheck=next((x["texte"].split("Verdict du fact-checkeur : ")[-1].split(".")[0]
                                         for x in pr if x["type"] == "factcheck"), None))
@@ -587,7 +598,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     log(jid, f"preuves : {dict(types)} ; erreurs : {sources.ERRORS[-4:]}")
     sources.ERRORS.clear()
 
-    prefixe = {"memoire": "M", "correction": "C", "factcheck": "F", "officiel": "O", "web": "W"}
+    prefixe = {"memoire": "M", "correction": "C", "factcheck": "F", "vote": "V", "officiel": "O", "web": "W"}
     lignes = {}
     for i in faits_idx:
         txt = f"[{i}] « {phrases[i].get('citation', '')} »"
@@ -693,7 +704,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                 candidats_2027=dicts(v.get("candidats_2027")), a_verifier=a_verifier,
                 sources_web=[{"titre": r["titre"], "url": r["url"]} for r in pool.values() if r.get("url")],
                 memoire={"retrouves": n_mem},
-                preuves={"officielles": sum(1 for r in pool.values() if r.get("type") == "officiel"),
+                preuves={"officielles": sum(1 for r in pool.values() if r.get("type") in ("officiel", "vote")),
                          "factchecks": sum(1 for r in pool.values() if r.get("type") == "factcheck"),
                          "pages": sum(1 for r in pool.values() if r.get("type") == "web")})
     with LOCK:

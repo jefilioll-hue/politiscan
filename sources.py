@@ -82,19 +82,23 @@ def factchecks(query: str, n: int = 3) -> list:
 EUROPE = re.compile(r"europ|eurod[eé]put|strasbourg|bruxelles|parlement europ", re.I)
 
 
-def votes_europeens(query: str, personnes: list, n: int = 2) -> list:
-    """Cherche les votes par appel nominal et donne la position des personnes citées."""
-    if not EUROPE.search(query + " " + " ".join(personnes)):
+def votes_europeens(sujet_en: str, personnes: list, date: str = "", n: int = 4) -> list:
+    """Votes par appel nominal (HowTheyVote.eu, intitulés en anglais) et position des personnes citées."""
+    if not sujet_en:
         return []
     out = []
     try:
         r = httpx.get("https://howtheyvote.eu/api/votes/search", timeout=15, headers={"User-Agent": UA},
-                      params={"q": query[:150], "page_size": n})
+                      params={"q": sujet_en[:150], "page_size": 10})
         if r.status_code != 200:
             ERRORS.append(f"howtheyvote HTTP {r.status_code}")
             return []
+        res = r.json().get("results") or []
+        if date:  # les votes à la date annoncée d'abord
+            res.sort(key=lambda v: 0 if (v.get("timestamp") or "")[:10] == date[:10] else 1)
         noms = [norm(p).split()[-1] for p in personnes if p and len(p.split()) >= 2]
-        for v in (r.json().get("results") or [])[:n]:
+        LIB = {"FOR": "POUR", "AGAINST": "CONTRE", "ABSTENTION": "ABSTENTION", "DID_NOT_VOTE": "ne pas voter"}
+        for v in res[:n]:
             vid = v.get("id")
             d = httpx.get(f"https://howtheyvote.eu/api/votes/{vid}", timeout=15, headers={"User-Agent": UA}).json()
             pos = []
@@ -102,15 +106,17 @@ def votes_europeens(query: str, personnes: list, n: int = 2) -> list:
                 m = mv.get("member", {})
                 if norm(m.get("last_name", "")) in noms:
                     pos.append(f"{m.get('first_name', '')} {m.get('last_name', '')} a voté "
-                               f"{ {'FOR': 'POUR', 'AGAINST': 'CONTRE', 'ABSTENTION': 'ABSTENTION', 'DID_NOT_VOTE': 'ne pas voter'}.get(mv.get('position'), mv.get('position'))}")
+                               f"{LIB.get(mv.get('position'), mv.get('position'))}")
             st = d.get("stats", {}).get("total", {})
-            out.append({"titre": f"Parlement européen, vote du {(d.get('timestamp') or '')[:10]} : "
-                                 f"{d.get('display_title') or v.get('display_title', '')}",
-                        "url": f"https://howtheyvote.eu/votes/{vid}", "type": "officiel",
-                        "texte": f"Vote officiel du {(d.get('timestamp') or '')[:10]} sur « {d.get('display_title', '')} ». "
+            jour = (d.get("timestamp") or "")[:10]
+            titre = d.get("display_title") or v.get("display_title", "")
+            out.append({"titre": f"Parlement européen, vote du {jour} : {titre}",
+                        "url": f"https://howtheyvote.eu/votes/{vid}", "type": "vote",
+                        "texte": f"Vote officiel du {jour} sur « {titre} » "
+                                 f"({d.get('description') or d.get('reference') or ''}). "
                                  f"Résultat : {d.get('result', '?')} ({st.get('FOR', '?')} pour, "
                                  f"{st.get('AGAINST', '?')} contre, {st.get('ABSTENTION', '?')} abstentions). "
-                                 + (" ; ".join(pos) + "." if pos else "Aucune des personnes citées n'apparaît dans ce vote.")})
+                                 + ("; ".join(pos) + "." if pos else "Les personnes citées n'apparaissent pas dans ce vote.")})
     except Exception as e:
         ERRORS.append("howtheyvote : " + str(e)[:120])
     return out
@@ -192,12 +198,14 @@ def passages(texte: str, cible: set, n: int = 2, taille: int = 420) -> list:
     return [f for s, f in notes[:n] if s >= 2]
 
 
-def preuves(citation: str, requete: str, personnes: list, max_pages: int = 3) -> list:
+def preuves(citation: str, requete: str, personnes: list, max_pages: int = 3, vote: dict | None = None) -> list:
     """Retourne une liste de preuves : {titre, url, type, texte}, les plus fiables d'abord."""
     cible = mots(citation + " " + requete + " " + " ".join(personnes))
     out = []
     out += factchecks(citation)
-    out += votes_europeens(requete or citation, personnes)
+    vote = vote or {}
+    if str(vote.get("parlement", "")).startswith("europ") or EUROPE.search(citation + " " + requete):
+        out += votes_europeens(vote.get("sujet_en") or "", personnes, vote.get("date") or "")
 
     cands = recherche(requete or citation, n=6, officiel=True) + recherche(requete or citation, n=6)
     vus, uniques = set(), []
@@ -223,7 +231,7 @@ def preuves(citation: str, requete: str, personnes: list, max_pages: int = 3) ->
             ps = passages(w.pop("texte_complet", ""), cible)
             if ps:
                 out.append({**w, "type": "web", "texte": " […] ".join(ps)})
-    return out[:6]
+    return out[:8]
 
 
 def preuve_trouvee(citation: str, textes: list) -> bool:
