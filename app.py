@@ -1017,6 +1017,47 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         if trouves:
             ids = [i for i, _ in trouves]
             juger([ids[k:k + 3] for k in range(0, len(ids), 3)])
+    # ---- dernier recours gratuit : « chasse » (3 formulations, 2 moteurs, plus de pages) pour les faits encore sans verdict
+    encore = [i for i in faits_idx if invalide(i)][:5]
+    if encore:
+        set_job(jid, step="Recherche approfondie des faits encore sans verdict", progress=89)
+        for i in encore:
+            _maj_phrase(jid, i, etat="recherche", detail="Recherche approfondie (plusieurs formulations)…")
+
+        def chasse_i(i):
+            p = phrases[i]
+            noms = p.get("personnes", []) + ([orateur] if "identifi" not in orateur.lower() else [])
+            try:
+                return i, sources.chasse(p.get("citation", ""), noms)
+            except Exception as e:
+                log(jid, "chasse : " + str(e)[:150])
+                return i, []
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            trouves2 = [(i, g) for i, g in ex.map(chasse_i, encore) if g]
+        for i, g in trouves2:
+            preuves_par.setdefault(i, [])
+            for pv in g:
+                code = ("O" if pv.get("type") == "officiel" else "W") + str(len(pool) + 1)
+                pool[code] = pv
+                preuves_par[i].append(pv)
+                lignes[i] = lignes[i].replace("\n   (aucune preuve trouvée)", "") + \
+                    f"\n   {code} ({sources.domaine(pv.get('url', ''))}) : {pv['titre'][:120]} — {pv['texte'][:1200]}"
+        log(jid, f"chasse : {len(trouves2)}/{len(encore)} faits avec de nouvelles pages")
+        if trouves2:
+            anc = {i: verdicts.get(i) for i, _ in trouves2}
+            for i, _ in trouves2:
+                verdicts.pop(i, None)
+            juger([[i] for i, _ in trouves2])
+            for i, _ in trouves2:
+                if invalide(i):
+                    if anc[i]:
+                        verdicts[i] = anc[i]
+                    else:
+                        verdicts.pop(i, None)
+            log(jid, f"chasse : {sum(1 for i, _ in trouves2 if not invalide(i))} faits enfin tranchés")
+        for i in encore:
+            if invalide(i):
+                _maj_phrase(jid, i, etat="verdict", verdict="Invérifiable", note=None, detail="Aucune preuve suffisante trouvée")
     set_job(jid, progress=90)
 
     def src(codes):

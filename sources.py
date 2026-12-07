@@ -649,6 +649,77 @@ def raisons(citation: str, requete: str, personnes: list, max_pages: int = 2) ->
     return out
 
 
+def recherche_ddg(query: str, n: int = 6) -> list:
+    """DuckDuckGo (page HTML, gratuite) : second moteur quand Bing ne donne rien."""
+    import urllib.parse as up
+    out = []
+    try:
+        r = httpx.post("https://html.duckduckgo.com/html/", data={"q": query, "kl": "fr-fr"}, timeout=12,
+                       follow_redirects=True, headers={"User-Agent": UA, "Accept-Language": "fr-FR,fr;q=0.9"})
+        if r.status_code != 200:
+            ERRORS.append(f"ddg HTTP {r.status_code}")
+            return []
+        for m in re.finditer(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>(.*?)(?=<a[^>]+class="result__a"|$)', r.text, re.S):
+            url = m.group(1)
+            if "uddg=" in url:
+                url = up.unquote(url.split("uddg=")[1].split("&")[0])
+            if not url.startswith("https://"):
+                continue
+            sn = re.search(r'class="result__snippet"[^>]*>(.*?)</a>', m.group(3), re.S)
+            out.append({"titre": re.sub(r"<[^>]+>", "", m.group(2)).strip(),
+                        "url": url, "extrait": re.sub(r"<[^>]+>", "", sn.group(1)).strip() if sn else ""})
+            if len(out) >= n:
+                break
+    except Exception as e:
+        ERRORS.append("ddg : " + str(e)[:120])
+    return out
+
+
+def _requetes(citation: str, personnes: list) -> list:
+    """Trois formulations différentes de la même affirmation."""
+    c = re.sub(r"\s+", " ", citation).strip()
+    chiffres = re.findall(r"\d[\d\s.,]*\s?(?:%|milliards?|millions?|euros?|€)?", c)
+    chiffres = [x.strip() for x in chiffres if x.strip()][:3]
+    noms = re.findall(r"\b[A-ZÉÈ][\wéèêàç-]{3,}\b", c)[:4]
+    mots_cles = [w for w in re.findall(r"[\wéèêàùçô-]{5,}", c) if w.lower() not in
+                 {"cette", "leurs", "alors", "toujours", "depuis", "parce", "comme", "entre", "selon"}][:7]
+    q1 = c[:180]
+    q2 = " ".join(dict.fromkeys(list(personnes[:1]) + noms + chiffres + mots_cles))[:160] + " statistiques officielles chiffres"
+    q3 = " ".join(dict.fromkeys(chiffres + mots_cles[:5]))[:140] + " source rapport étude"
+    return [q for q in dict.fromkeys([q1, q2, q3]) if len(q) > 12]
+
+
+def chasse(citation: str, personnes: list, max_pages: int = 5) -> list:
+    """Dernier recours gratuit pour un fait resté sans verdict : 3 formulations, 2 moteurs, plus de pages lues."""
+    cible = mots(citation + " " + " ".join(personnes))
+    cands = []
+    for q in _requetes(citation, personnes):
+        cands += recherche(q, n=6)
+        cands += recherche(q, n=5, officiel=True)
+    if len(cands) < 6:
+        for q in _requetes(citation, personnes)[:2]:
+            cands += recherche_ddg(q, n=6)
+    vus, notes = set(), []
+    for c in cands:
+        if c["url"] in vus or "news.google.com" in c["url"]:
+            continue
+        vus.add(c["url"])
+        pert = len(cible & mots(c["titre"] + " " + c["extrait"]))
+        if pert >= 2:
+            notes.append((fiabilite(c["url"]) * 10 + pert, c))
+    choisis = [c for _, c in sorted(notes, key=lambda x: -x[0])[:max_pages]]
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        textes = list(ex.map(lambda c: lire_page(c["url"], secours=True), choisis))
+    out = []
+    for c, t in zip(choisis, textes):
+        ps = passages(t, cible, n=3, taille=500) if t else []
+        texte = " […] ".join(ps) if ps else c["extrait"][:400]
+        if texte:
+            out.append({"titre": c["titre"], "url": c["url"], "type": "officiel" if fiabilite(c["url"]) == 3 else "web",
+                        "texte": texte})
+    return out
+
+
 def recherche_google(citation: str, personnes: list, compteur=None) -> list:
     """Une requête Gemini avec l'outil Google Search ; renvoie la synthèse sourcée comme preuve."""
     import time as _t
