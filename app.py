@@ -510,9 +510,11 @@ Règles :
 - Une correction humaine [C..] ou un fact-check [F..] sur la même affirmation l'emporte.
 - Une phrase imprécise mais globalement juste n'est pas fausse : note-la Approximatif ou Globalement exact.
 - Tu notes l'exactitude des phrases, jamais la personne.
+- "correction" : si le fait n'est pas exact, la vérité en 12 mots maximum, simple et directe
+  (ex : « Il a voté pour, pas contre », « Le chômage est à 7,4 %, pas 10 % »). Vide si le fait est exact ou invérifiable.
 
 Réponds uniquement en JSON :
-{{"faits": [{{"index": 0, "verdict": "...", "note": 7, "explication": ["1 à 3 phrases claires"],
+{{"faits": [{{"index": 0, "verdict": "...", "note": 7, "explication": ["1 à 3 phrases claires"], "correction": "",
   "preuve": "extrait recopié mot pour mot", "source": "O2", "autres_sources": ["W3"]}}]}}"""
 
 PROMPT_CONTEXTE = """Tu analyses une vidéo politique française pour une application neutre.
@@ -712,6 +714,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             # verdict sans preuve recopiée d'une source : on ne le présente pas comme établi
             p["sans_preuve"] = True
         p.update(note=note, verdict=verdict, explication=strs(x.get("explication")),
+                 correction=str(x.get("correction") or "").strip()[:140],
                  preuve=preuve if ok else "", preuve_source=(src([code]) or [None])[0] if ok else None,
                  sources=src([code] + strs(x.get("autres_sources"))),
                  type_source=pool.get(code, {}).get("type", ""))

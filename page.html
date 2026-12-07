@@ -322,22 +322,20 @@ function badges(p){const b=[];
 function premiereSource(p){if(p.preuve_source&&/^https:\/\//.test(p.preuve_source.url||""))return p.preuve_source.url;const s=(p.sources||[]).find(x=>/^https:\/\//.test(x.url||""));return s?s.url:""}
 function court(t,n){t=String(t||"").replace(/\s+/g," ").trim();return t.length>n?t.slice(0,n-1).replace(/\s\S*$/,"")+"…":t}
 function reponse(d,faits){
-  const pb=faits.filter(p=>p.note==null||p.note<=6).sort((a,b)=>(a.note??5.5)-(b.note??5.5));
-  if(!pb.length)return"";
-  const lignes=pb.slice(0,5).map(p=>{
-    const v=p.note==null?"Invérifiable":p.verdict;
-    const exp=court(p.corrige?(p.explication||[])[0]:(p.explication||[]).join(" "),p.note==null?160:230);
-    const src=premiereSource(p);
-    const ic=p.note==null?"❓":p.note>=5?"⚠️":"❌";
-    const q=p.preuve?`\nLa source dit : « ${court(p.preuve,200)} »`:"";
-    return`${ic} « ${court(p.citation||p.titre_court,110)} »\n→ ${v}${p.note!=null?" ("+p.note+"/10)":""} : ${exp||"aucune source ne le confirme."}${q}${src?"\nSource : "+src:""}`;
-  });
-  const S=d.score||{};
-  let t=`Bonjour, j'ai vérifié les affirmations de ta vidéo une par une. Certaines ne tiennent pas :\n\n${lignes.join("\n\n")}`;
-  const ok=faits.filter(p=>p.note!=null&&p.note>=7).length;
-  if(ok)t+=`\n\nPour être juste : ${ok} affirmation${ok>1?"s sont exactes":" est exacte"}.`;
-  t+=`\n\nNote globale : ${S.valeur==null?"–":String(S.valeur).replace(".",",")}/10. Les sources sont ci-dessus, chacun peut vérifier.`;
-  return t.length>2100?t.slice(0,2090)+"…":t;
+  const notes=faits.filter(p=>p.note!=null);
+  const faux=notes.filter(p=>p.note<=4),nuance=notes.filter(p=>p.note>4&&p.note<=6),vrais=notes.filter(p=>p.note>=7);
+  const inv=faits.length-notes.length;
+  if(!faux.length&&!nuance.length)return"";
+  let t=`J'ai vérifié ta vidéo : sur ${faits.length} affirmations, ${faux.length?faux.length+" "+(faux.length>1?"sont fausses":"est fausse"):"aucune n'est fausse"}`
+    +(nuance.length?`, ${nuance.length} ${nuance.length>1?"sont trompeuses":"est trompeuse"}`:"")
+    +(vrais.length?`, ${vrais.length} ${vrais.length>1?"sont vraies":"est vraie"}`:"")
+    +(inv?` et ${inv} ${inv>1?"sont invérifiables":"est invérifiable"}`:"")+".";
+  const pts=[...faux,...nuance].sort((a,b)=>a.note-b.note).slice(0,3).map(p=>{
+    const c=p.correction||court((p.explication||[])[0]||"",110);
+    return`❌ « ${court(p.titre_court||p.citation,60)} » → ${c}`});
+  t+="\n\n"+pts.join("\n");
+  t+=`\n\nNote : ${d.score&&d.score.valeur!=null?String(d.score.valeur).replace(".",","):"–"}/10. Détails et sources : ${location.origin+location.pathname}`;
+  return t;
 }
 function render(d,id){
   show("fiche");
