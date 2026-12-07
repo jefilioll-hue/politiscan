@@ -50,6 +50,11 @@ def conn():
         id {serial}, personne TEXT, nom TEXT, affirmation TEXT, titre TEXT, verdict TEXT,
         note INTEGER, explication TEXT, sources TEXT, video TEXT, cree DOUBLE PRECISION, vu INTEGER DEFAULT 1)""")
     cur.execute("CREATE INDEX IF NOT EXISTS faits_personne ON faits (personne)")
+    for col in ("origine TEXT", "preuve TEXT"):
+        try:
+            cur.execute(f"ALTER TABLE faits ADD COLUMN {'IF NOT EXISTS ' if DB_URL else ''}{col}")
+        except Exception:
+            pass  # colonne déjà présente (SQLite)
     if not DB_URL:
         _conn.commit()
     return _conn
@@ -77,10 +82,11 @@ def permanente() -> bool:
 
 
 def enregistrer(result: dict, video: str = "") -> int:
-    """Garde les faits tranchés (pas « Invérifiable ») qui ont au moins une vraie source."""
+    """Garde les faits tranchés dont la preuve a été retrouvée mot pour mot dans une vraie source."""
     n = 0
     for p in result.get("phrases", []):
-        if p.get("type") != "fait" or p.get("note") is None or not p.get("sources"):
+        if (p.get("type") != "fait" or p.get("note") is None or not p.get("sources")
+                or not p.get("preuve") or p.get("sans_preuve")):
             continue
         noms = [x for x in (p.get("personnes") or []) if isinstance(x, str) and x.strip()] or ["Général"]
         for nom in noms[:3]:
@@ -88,16 +94,18 @@ def enregistrer(result: dict, video: str = "") -> int:
             aff = (p.get("citation") or "").strip()
             if not k or not aff:
                 continue
-            row = _exec("SELECT id FROM faits WHERE personne = ? AND affirmation = ?", (k, aff), fetch=True)
+            row = _exec("SELECT id, origine FROM faits WHERE personne = ? AND affirmation = ?", (k, aff), fetch=True)
+            if row and row[0][1] == "correction":
+                continue  # une correction humaine n'est jamais écrasée par l'IA
             data = (p.get("titre_court", ""), p.get("verdict", ""), p.get("note"),
                     json.dumps(p.get("explication", []), ensure_ascii=False),
-                    json.dumps(p.get("sources", []), ensure_ascii=False), video, time.time())
+                    json.dumps(p.get("sources", []), ensure_ascii=False), video, time.time(), "ia", p.get("preuve", ""))
             if row:
                 _exec("UPDATE faits SET titre=?, verdict=?, note=?, explication=?, sources=?, video=?, cree=?, "
-                      "vu = vu + 1 WHERE id = ?", data + (row[0][0],))
+                      "origine=?, preuve=?, vu = vu + 1 WHERE id = ?", data + (row[0][0],))
             else:
                 _exec("INSERT INTO faits (personne, nom, affirmation, titre, verdict, note, explication, sources, "
-                      "video, cree) VALUES (?,?,?,?,?,?,?,?,?,?)", (k, nom.strip(), aff) + data)
+                      "video, cree, origine, preuve) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (k, nom.strip(), aff) + data)
             n += 1
     return n
 
@@ -105,10 +113,11 @@ def enregistrer(result: dict, video: str = "") -> int:
 def _row(r) -> dict:
     return {"personne": r[0], "nom": r[1], "affirmation": r[2], "titre": r[3], "verdict": r[4], "note": r[5],
             "explication": json.loads(r[6] or "[]"), "sources": json.loads(r[7] or "[]"), "video": r[8],
-            "date": time.strftime("%d/%m/%Y", time.localtime(r[9] or 0)), "vu": r[10]}
+            "date": time.strftime("%d/%m/%Y", time.localtime(r[9] or 0)), "vu": r[10],
+            "origine": r[11] if len(r) > 11 else "ia", "preuve": r[12] if len(r) > 12 else ""}
 
 
-COLS = "personne, nom, affirmation, titre, verdict, note, explication, sources, video, cree, vu"
+COLS = "personne, nom, affirmation, titre, verdict, note, explication, sources, video, cree, vu, origine, preuve"
 
 
 def chercher(personnes: list, texte: str, limite: int = 3) -> list:
@@ -127,7 +136,7 @@ def chercher(personnes: list, texte: str, limite: int = 3) -> list:
             continue
         vus.add(r[2])
         commun = len(cible & mots(r[2] + " " + (r[3] or "")))
-        bonus = 2 if r[0] in cles else 0
+        bonus = (2 if r[0] in cles else 0) + (3 if r[11] == "correction" else 0)
         if commun >= 3 or (commun >= 2 and bonus):
             scores.append((commun + bonus, r))
     scores.sort(key=lambda x: -x[0])
@@ -232,3 +241,28 @@ def camps() -> dict:
         c["pct_vrais"] = round(100 * c["vrais"] / c["faits"]) if c["faits"] else None
         del c["somme"]
     return out
+
+
+def corriger(personnes: list, affirmation: str, titre: str, verdict: str, note: int, commentaire: str,
+             source_url: str, video: str = "") -> int:
+    """Correction humaine : prioritaire sur l'IA, jamais écrasée."""
+    sources = [{"titre": "Source de la correction", "url": source_url}] if source_url.startswith("https://") else []
+    n = 0
+    for nom in ([p for p in personnes if p] or ["Général"])[:3]:
+        k = cle(nom)
+        expl = json.dumps([commentaire or "Corrigé par l'utilisateur."], ensure_ascii=False)
+        row = _exec("SELECT id FROM faits WHERE personne = ? AND affirmation = ?", (k, affirmation), fetch=True)
+        args = (titre, verdict, note, expl, json.dumps(sources, ensure_ascii=False), video, time.time(),
+                "correction", commentaire)
+        if row:
+            _exec("UPDATE faits SET titre=?, verdict=?, note=?, explication=?, sources=?, video=?, cree=?, "
+                  "origine=?, preuve=? WHERE id=?", args + (row[0][0],))
+        else:
+            _exec("INSERT INTO faits (personne, nom, affirmation, titre, verdict, note, explication, sources, video, "
+                  "cree, origine, preuve) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (k, nom.strip(), affirmation) + args)
+        n += 1
+    return n
+
+
+def maj_scan(sid: str, result: dict):
+    enregistrer_scan(sid, result, (result.get("meta") or {}).get("lien", ""))

@@ -19,6 +19,7 @@ from pathlib import Path
 
 import httpx
 import memoire
+import sources
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
@@ -446,41 +447,48 @@ Réponds uniquement en JSON :
 "requete_positions": "requête pour trouver les positions des partis sur cette question"}}
 Si la vidéo n'est pas politique : {{"politique": false, "resume": "..."}}"""
 
-PROMPT_VERDICT = """Tu es vérificateur de faits pour une application neutre de décryptage politique.
+PROMPT_FAITS = """Tu es vérificateur de faits pour une application neutre de décryptage politique.
 Date du jour : {today}. Vidéo : {meta}
+Contexte (début de la transcription) : « {transcript} »
 
-Transcription :
-\"\"\"{transcript}\"\"\"
-
-Phrases à traiter, avec les résultats numérotés. Les codes [M..] viennent de la MÉMOIRE de l'application :
-ce sont des faits déjà vérifiés avec une vraie source. Si c'est la même affirmation, reprends leur verdict et
-cite le code M ; sinon ignore-les. Les codes [S..] sont des résultats de recherche web.
+Affirmations factuelles à juger, chacune avec ses PREUVES numérotées :
+- [M..] = mémoire de l'application (faits déjà vérifiés) ; [C..] = CORRECTION HUMAINE, prioritaire sur tout le reste
+- [F..] = fact-check publié par un média ; [O..] = source officielle ; [W..] = article ou page web
 {items}
+
+Règles :
+- Juge chaque affirmation UNIQUEMENT à partir de ses preuves. Barème strict : Exact = 9-10,
+  Globalement exact = 7-8, Approximatif = 5-6, Trompeur = 3-4, Inexact = 1-2, Invérifiable = note null.
+- Tu DOIS recopier dans "preuve" un extrait mot pour mot (10 à 40 mots) d'UNE preuve qui justifie ton verdict,
+  et donner son code dans "source". Si aucune preuve ne permet de trancher, verdict "Invérifiable", note null,
+  preuve vide. N'invente jamais de chiffre, de date ou de citation.
+- Une correction humaine [C..] ou un fact-check [F..] sur la même affirmation l'emporte.
+- Une phrase imprécise mais globalement juste n'est pas fausse : note-la Approximatif ou Globalement exact.
+- Tu notes l'exactitude des phrases, jamais la personne.
+
+Réponds uniquement en JSON :
+{{"faits": [{{"index": 0, "verdict": "...", "note": 7, "explication": ["1 à 3 phrases claires"],
+  "preuve": "extrait recopié mot pour mot", "source": "O2", "autres_sources": ["W3"]}}]}}"""
+
+PROMPT_CONTEXTE = """Tu analyses une vidéo politique française pour une application neutre.
+Date du jour : {today}. Transcription : « {transcript} »
+
+Opinions repérées dans la vidéo :
+{opinions}
 
 Résultats de recherche sur les positions politiques autour de : « {question} »
 {positions}
 
 Consignes :
-- Pour chaque "fait" : note de 1 à 10 et verdict, barème strict : Exact = 9-10, Globalement exact = 7-8,
-  Approximatif = 5-6, Trompeur = 3-4, Inexact = 1-2, Invérifiable = null.
-  Pour un vote ou un événement récent, ne conclus "Inexact" que si une source fournie le contredit ;
-  sans source, préfère "Invérifiable". Appuie-toi d'abord sur les résultats fournis, que tu cites par leur code [S..].
-  Si les résultats sont absents ou insuffisants, tranche avec tes connaissances solides (votes à l'Assemblée,
-  dates, durées au pouvoir, chiffres publics connus) et écris "D'après les données connues" dans l'explication.
-  "Invérifiable" (note null) est réservé aux affirmations qu'aucune source ni connaissance fiable ne permet
-  de juger, par exemple une citation privée ou un événement postérieur à tes connaissances sans source fournie.
-  Une phrase imprécise mais globalement juste n'est pas "Invérifiable" : note-la.
-- Pour chaque "opinion" : question de fond, statut ("Débat ouvert" ou "Large consensus"), arguments pour et contre.
-- "autres_camps" : positions réelles et documentées de responsables d'au moins 3 bords différents sur la question.
-- "candidats_2027" : position des principaux candidats déclarés ou pressentis pour 2027, si documentée.
-- Reste neutre : tu notes l'exactitude des phrases, jamais la personne. N'invente aucune citation ni source.
+- Pour chaque opinion : la question de fond, statut ("Débat ouvert" ou "Large consensus"), arguments pour et contre.
+- "autres_camps" : positions réelles et documentées de responsables d'au moins 3 bords différents sur la question,
+  avec le code de la source [P..] quand il y en a une. N'invente aucune citation.
+- "candidats_2027" : position des principaux candidats déclarés ou pressentis pour 2027, seulement si documentée.
 
 Réponds uniquement en JSON :
-{{"phrases": [{{"index": 0, "note": 7, "verdict": "...", "explication": ["..."], "sources": ["S1", "S3"]}}],
-"opinions": [{{"index": 5, "question": "...", "statut": "Débat ouvert", "pour": ["..."], "contre": ["..."], "sources": ["S9"]}}],
+{{"opinions": [{{"index": 5, "question": "...", "statut": "Débat ouvert", "pour": ["..."], "contre": ["..."]}}],
 "autres_camps": [{{"question": "...", "positions": [{{"qui": "Nom", "parti": "...", "position": "Pour|Contre|Autre idée", "resume": "...", "source": "P2"}}]}}],
-"candidats_2027": [{{"nom": "...", "parti": "...", "position": "Pour|Contre|Autre idée", "resume": "..."}}],
-"a_verifier": {{"index": 0, "resume": "1 phrase"}}}}"""
+"candidats_2027": [{{"nom": "...", "parti": "...", "position": "Pour|Contre|Autre idée", "resume": "..."}}]}}"""
 
 
 def _maj_phrase(jid, i, **kw):
@@ -508,10 +516,11 @@ def as_int(x):
 
 
 def analyse(video: Path, meta: dict, jid: str) -> dict:
+    from concurrent.futures import ThreadPoolExecutor
     transcript = transcribe(video, jid)
     if len(transcript) < 15:
         raise RuntimeError("Aucune parole détectée dans la vidéo.")
-    meta_txt = json.dumps({k: v for k, v in meta.items() if v and k != "lien"}, ensure_ascii=False)[:2000]
+    meta_txt = json.dumps({k: v for k, v in meta.items() if v and k != "lien"}, ensure_ascii=False)[:1500]
 
     set_job(jid, step="Repérage des affirmations", progress=30)
     partiel(jid, transcription=transcript[:600])
@@ -522,60 +531,88 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     if base.get("politique") is False:
         return base
     phrases = dicts(base.get("phrases"))[:12]
-
-    set_job(jid, step="Recherche dans la mémoire et sur le web", progress=40)
-    partiel(jid, titre=base.get("titre", ""), orateur=base.get("orateur", ""),
-            phrases=[{"titre": p.get("titre_court", ""), "type": p.get("type", ""), "etat": "attente"}
-                     for p in phrases])
-    pool, items, n_mem = {}, [], 0
     orateur = base.get("orateur") or ""
-    for i, p in enumerate(phrases):
+    for p in phrases:
         p["personnes"] = strs(p.get("personnes"))
-        line = f"[{i}] ({p.get('type')}) « {p.get('citation', '')} »"
-        hits = []
-        set_job(jid, progress=40 + int(35 * i / max(1, len(phrases))))
+    partiel(jid, titre=base.get("titre", ""), orateur=orateur,
+            phrases=[{"titre": p.get("titre_court", ""), "type": p.get("type", ""), "etat": "attente"} for p in phrases])
+
+    # ---- preuves : mémoire d'abord, puis fact-checks, sources officielles, pages lues en entier
+    set_job(jid, step="Mémoire, fact-checks et sources officielles", progress=40)
+    pool, n_mem = {}, 0
+    preuves_par = {}
+    faits_idx = [i for i, p in enumerate(phrases) if p.get("type") == "fait"]
+    fini = [0]
+
+    def collecte(i):
+        p = phrases[i]
         _maj_phrase(jid, i, etat="recherche")
-        if p.get("type") == "fait":
-            try:
-                noms = p["personnes"] + ([orateur] if "identifi" not in orateur.lower() else [])
-                hits = memoire.chercher(noms, p.get("citation", "") + " " + p.get("titre_court", ""))
-            except Exception as e:
-                log(jid, "mémoire indisponible : " + str(e)[:200])
+        noms = p["personnes"] + ([orateur] if "identifi" not in orateur.lower() else [])
+        hits = []
+        try:
+            hits = memoire.chercher(noms, p.get("citation", "") + " " + p.get("titre_court", ""))
+        except Exception as e:
+            log(jid, "mémoire indisponible : " + str(e)[:200])
+        pr = []
         for h in hits:
-            code = f"M{len(pool) + 1}"
-            src0 = (h["sources"] or [{}])[0]
-            pool[code] = {"titre": src0.get("titre", ""), "url": src0.get("url", ""), "memoire": h["sources"]}
-            line += (f"\n   {code} : déjà vérifié le {h['date']} : « {h['affirmation']} » → {h['verdict']} "
-                     f"({h['note']}/10). {' '.join(h['explication'])[:300]}")
-            n_mem += 1
+            pr.append({"titre": (h["sources"] or [{}])[0].get("titre", "Mémoire"),
+                       "url": (h["sources"] or [{}])[0].get("url", ""), "memoire": h["sources"],
+                       "type": "correction" if h.get("origine") == "correction" else "memoire",
+                       "texte": f"Déjà vérifié le {h['date']} : « {h['affirmation']} » → {h['verdict']} ({h['note']}/10). "
+                                f"{h.get('preuve') or ' '.join(h['explication'])}"})
+        forte = any(h.get("origine") == "correction" for h in hits) or any(h.get("preuve") for h in hits)
+        if not forte:
+            pr += sources.preuves(p.get("citation", ""), p.get("requete", ""), noms)
+        with LOCK:
+            fini[0] += 1
+            JOBS.get(jid, {})["progress"] = 40 + int(35 * fini[0] / max(1, len(faits_idx)))
         if hits:
             _maj_phrase(jid, i, etat="memoire", verdict=hits[0]["verdict"], note=hits[0]["note"])
-        nb_src = 0
-        if p.get("type") in ("fait", "opinion") and p.get("requete") and not hits:
-            for r in web_search(p["requete"]):
-                nb_src += 1
-                code = f"S{len(pool) + 1}"
-                pool[code] = r
-                line += f"\n   {code} : {r['titre']} — {r['extrait']}"
-        items.append(line)
-        if not hits:
-            _maj_phrase(jid, i, etat="sources" if p.get("type") in ("fait", "opinion") else "ignoree", sources=nb_src)
-    set_job(jid, step="Recherche des positions des autres camps", progress=75)
-    pos_lines = []
-    for q in filter(None, [base.get("requete_positions"),
-                           (base.get("question_principale") or "") + " position partis 2027"]):
-        for r in web_search(q, 5):
-            code = f"P{len(pool) + 1}"
-            pool[code] = r
-            pos_lines.append(f"{code} : {r['titre']} — {r['extrait']}")
+        else:
+            nb_off = sum(1 for x in pr if x["type"] in ("officiel", "factcheck"))
+            _maj_phrase(jid, i, etat="sources", sources=len(pr), officielles=nb_off,
+                        factcheck=next((x["texte"].split("Verdict du fact-checkeur : ")[-1].split(".")[0]
+                                        for x in pr if x["type"] == "factcheck"), None))
+        return i, pr, len(hits)
 
-    log(jid, f"recherche web : {len(pool)} résultats ; erreurs : {SEARCH_ERRORS[-3:]}")
-    SEARCH_ERRORS.clear()
-    set_job(jid, step="Vérification et notation des faits", progress=82)
-    v = llm_json(PROMPT_VERDICT.format(
-        today=time.strftime("%d/%m/%Y"), meta=meta_txt, transcript=transcript[:8000],
-        items="\n".join(items), question=base.get("question_principale", ""),
-        positions="\n".join(pos_lines) or "(aucun résultat)"), jid)
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        for i, pr, nh in ex.map(collecte, faits_idx):
+            preuves_par[i] = pr
+            n_mem += nh
+    for i, p in enumerate(phrases):
+        if p.get("type") != "fait":
+            _maj_phrase(jid, i, etat="ignoree" if p.get("type") == "hors_note" else "attente")
+    log(jid, f"preuves : {sum(len(v) for v in preuves_par.values())} ; erreurs : {sources.ERRORS[-4:]}")
+    sources.ERRORS.clear()
+
+    prefixe = {"memoire": "M", "correction": "C", "factcheck": "F", "officiel": "O", "web": "W"}
+    lignes = {}
+    for i in faits_idx:
+        txt = f"[{i}] « {phrases[i].get('citation', '')} »"
+        for pv in preuves_par.get(i, []):
+            code = prefixe.get(pv.get("type"), "W") + str(len(pool) + 1)
+            pool[code] = pv
+            txt += f"\n   {code} ({sources.domaine(pv.get('url', '')) or 'mémoire'}) : {pv['titre'][:120]} — {pv['texte'][:900]}"
+        if not preuves_par.get(i):
+            txt += "\n   (aucune preuve trouvée)"
+        lignes[i] = txt
+
+    # ---- verdicts, par paquets de 3 affirmations (prompts courts = plus fiables, quotas respectés)
+    set_job(jid, step="Vérification et notation des faits", progress=78)
+    verdicts = {}
+    paquets = [faits_idx[k:k + 3] for k in range(0, len(faits_idx), 3)]
+    for n, paquet in enumerate(paquets):
+        try:
+            v = llm_json(PROMPT_FAITS.format(today=time.strftime("%d/%m/%Y"), meta=meta_txt,
+                                             transcript=transcript[:2500],
+                                             items="\n\n".join(lignes[i] for i in paquet)), jid)
+            for x in dicts(v.get("faits")):
+                i = as_int(x.get("index"))
+                if i in paquet:
+                    verdicts[i] = x
+        except Exception as e:
+            log(jid, "verdict paquet échoué : " + str(e)[:200])
+        set_job(jid, progress=78 + int(12 * (n + 1) / max(1, len(paquets))))
 
     def src(codes):
         out = []
@@ -583,41 +620,74 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             c = str(c).strip("[] ")
             if c not in pool:
                 continue
-            for s0 in pool[c].get("memoire") or [{"titre": pool[c]["titre"], "url": pool[c]["url"]}]:
+            for s0 in pool[c].get("memoire") or [{"titre": pool[c]["titre"], "url": pool[c].get("url", "")}]:
                 if s0.get("url") and s0 not in out:
                     out.append({"titre": s0.get("titre", ""), "url": s0["url"]})
         return out
 
-    for x in dicts(v.get("phrases")):
-        i = as_int(x.get("index"))
-        if isinstance(i, int) and 0 <= i < len(phrases) and phrases[i].get("type") == "fait":
-            phrases[i].update(note=as_int(x.get("note")), verdict=str(x.get("verdict") or ""),
-                              explication=strs(x.get("explication")), sources=src(strs(x.get("sources"))))
-    for p in phrases:
-        if p.get("type") == "fait" and "verdict" not in p:
+    for i in faits_idx:
+        p, x = phrases[i], verdicts.get(i)
+        if not x:
             p.update(note=None, verdict="Invérifiable", explication=["Aucune vérification n'a pu être faite."], sources=[])
+            continue
+        code = str(x.get("source") or "").strip("[] ")
+        preuve = str(x.get("preuve") or "").strip()
+        texte_src = pool.get(code, {}).get("texte", "")
+        ok = bool(preuve) and sources.preuve_trouvee(preuve, [texte_src] + [pv["texte"] for pv in preuves_par.get(i, [])])
+        verdict = str(x.get("verdict") or "")
+        note = as_int(x.get("note"))
+        if not ok and not verdict.lower().startswith("invérifiable"):
+            # verdict sans preuve recopiée d'une source : on ne le présente pas comme établi
+            p["sans_preuve"] = True
+        p.update(note=note, verdict=verdict, explication=strs(x.get("explication")),
+                 preuve=preuve if ok else "", preuve_source=(src([code]) or [None])[0] if ok else None,
+                 sources=src([code] + strs(x.get("autres_sources"))),
+                 type_source=pool.get(code, {}).get("type", ""))
+
+    # ---- opinions, autres camps, candidats 2027
+    set_job(jid, step="Positions des autres camps", progress=90)
+    pos_lines = []
+    for q in filter(None, [base.get("requete_positions"),
+                           (base.get("question_principale") or "") + " position partis 2027"]):
+        for r in web_search(q, 4):
+            code = f"P{len(pool) + 1}"
+            pool[code] = {**r, "texte": r.get("extrait", "")}
+            pos_lines.append(f"{code} : {r['titre']} — {r['extrait']}")
+    ops_txt = "\n".join(f"[{i}] « {p.get('citation', '')} »" for i, p in enumerate(phrases) if p.get("type") == "opinion")
+    try:
+        v = llm_json(PROMPT_CONTEXTE.format(today=time.strftime("%d/%m/%Y"), transcript=transcript[:4000],
+                                            opinions=ops_txt or "(aucune)", question=base.get("question_principale", ""),
+                                            positions="\n".join(pos_lines) or "(aucun résultat)"), jid)
+    except Exception as e:
+        log(jid, "contexte échoué : " + str(e)[:200])
+        v = {}
     opinions = []
     for o in dicts(v.get("opinions")):
         i = as_int(o.get("index"))
         idee = phrases[i].get("citation", "") if isinstance(i, int) and 0 <= i < len(phrases) else o.get("idee", "")
         opinions.append({"idee": idee, "question": o.get("question", ""), "statut": o.get("statut", "Débat ouvert"),
-                         "pour": strs(o.get("pour")), "contre": strs(o.get("contre")),
-                         "sources": src(strs(o.get("sources")))})
+                         "pour": strs(o.get("pour")), "contre": strs(o.get("contre")), "sources": []})
     camps = dicts(v.get("autres_camps"))
     for q in camps:
         q["positions"] = dicts(q.get("positions"))
         for p in q["positions"]:
-            s = src(strs(p.get("source")))
-            p["source"] = s[0] if s else None
-    av = v.get("a_verifier") if isinstance(v.get("a_verifier"), dict) else {}
-    ai = as_int(av.get("index"))
-    a_verifier = ({"titre": phrases[ai].get("titre_court", ""), "resume": av.get("resume", "")}
-                  if isinstance(ai, int) and 0 <= ai < len(phrases) else None)
+            s_ = src(strs(p.get("source")))
+            p["source"] = s_[0] if s_ else None
 
+    notes = [(phrases[i].get("note"), i) for i in faits_idx if phrases[i].get("note") is not None]
+    a_verifier = None
+    if notes:
+        n0, i0 = min(notes)
+        if n0 <= 6:
+            a_verifier = {"titre": phrases[i0].get("titre_court", ""),
+                          "resume": " ".join(phrases[i0].get("explication", []))[:200]}
     base.update(phrases=phrases, opinions=opinions, autres_camps=camps,
                 candidats_2027=dicts(v.get("candidats_2027")), a_verifier=a_verifier,
                 sources_web=[{"titre": r["titre"], "url": r["url"]} for r in pool.values() if r.get("url")],
-                memoire={"retrouves": n_mem})
+                memoire={"retrouves": n_mem},
+                preuves={"officielles": sum(1 for r in pool.values() if r.get("type") == "officiel"),
+                         "factchecks": sum(1 for r in pool.values() if r.get("type") == "factcheck"),
+                         "pages": sum(1 for r in pool.values() if r.get("type") == "web")})
     with LOCK:
         base["modeles"] = list(dict.fromkeys(JOBS.get(jid, {}).get("modeles", [])))
     return base
@@ -770,6 +840,38 @@ def api_historique(code: str = ""):
 def api_camps(code: str = ""):
     check_code(code)
     return {"permanente": memoire.permanente(), "camps": memoire.camps(), "scans": memoire.historique(500)}
+
+
+@app.post("/api/correction")
+async def correction(request: Request):
+    b = await request.json()
+    check_code(b.get("code", ""))
+    sid, idx = b.get("scan", ""), as_int(b.get("index"))
+    verdict = str(b.get("verdict") or "").strip()
+    if verdict not in ("Vrai", "Plutôt vrai", "Approximatif", "Trompeur", "Faux", "Invérifiable"):
+        raise HTTPException(400, "Verdict inconnu.")
+    with LOCK:
+        res = (JOBS.get(sid) or {}).get("result")
+    res = res or memoire.scan(sid)
+    if not res or idx is None or not (0 <= idx < len(res.get("phrases", []))):
+        raise HTTPException(404, "Scan ou phrase introuvable.")
+    p = res["phrases"][idx]
+    note = None if verdict == "Invérifiable" else {"Vrai": 10, "Plutôt vrai": 8, "Approximatif": 6,
+                                                  "Trompeur": 4, "Faux": 2}[verdict]
+    url = str(b.get("source") or "").strip()
+    com = str(b.get("commentaire") or "").strip()[:600]
+    p.update(verdict=verdict, note=note, corrige=True, sans_preuve=False,
+             explication=[com or "Verdict corrigé par l'utilisateur."] + p.get("explication", [])[:1])
+    if url.startswith("https://"):
+        p["sources"] = [{"titre": "Source de la correction", "url": url}] + p.get("sources", [])
+    res = compute_score(res)
+    with LOCK:
+        if sid in JOBS:
+            JOBS[sid]["result"] = res
+    memoire.corriger(p.get("personnes") or [], p.get("citation", ""), p.get("titre_court", ""), verdict, note,
+                     com, url, (res.get("meta") or {}).get("lien", ""))
+    memoire.maj_scan(sid, res)
+    return {"ok": True, "result": res}
 
 
 @app.get("/api/check")

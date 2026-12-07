@@ -165,6 +165,8 @@ label{font-weight:600;display:block;margin-bottom:6px}
 .more{padding:10px 0 0 46px;display:grid;gap:8px}
 .more ul{margin:0;padding-left:18px}
 .cite{font-style:italic;color:var(--mute)}
+.proof{border-left:4px solid var(--vert);background:color-mix(in srgb,var(--vert) 8%,transparent);padding:8px 12px;border-radius:8px;font-size:15px}
+.fixform label{font-weight:600;font-size:14px}
 .src{font-size:14px}
 .pos{display:grid;gap:4px;border-top:1px solid var(--line);padding:10px 0}
 .pos .row{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap}
@@ -227,10 +229,12 @@ async function home(){
 }
 
 /* ---------- attente ---------- */
-const ETAPES=[[0,"Récupération de la vidéo"],[15,"Transcription de l'audio"],[30,"Repérage des affirmations"],[40,"Recherche dans la mémoire et sur le web"],[75,"Positions des autres camps"],[82,"Vérification et notation"],[100,"Fiche prête"]];
+const ETAPES=[[0,"Récupération de la vidéo"],[15,"Transcription de l'audio"],[30,"Repérage des affirmations"],[40,"Mémoire, fact-checks et sources officielles"],[78,"Vérification avec preuve citée"],[90,"Positions des autres camps"],[100,"Fiche prête"]];
 const ASTUCES=["On sépare les faits (vérifiables) des opinions (débat) : seuls les faits sont notés.",
 "Chaque fait est cherché dans la mémoire de l'appli avant d'aller sur le web : les sujets déjà vus vont plus vite.",
-"Les sources viennent de Google Actualités, de la presse et de Wikipédia.",
+"On cherche d'abord les fact-checks déjà publiés (AFP, Les Décodeurs…), puis les sources officielles : Assemblée, Sénat, Insee, Parlement européen.",
+"Les pages sont lues en entier : l'IA doit recopier mot pour mot le passage qui prouve son verdict.",
+"Si un verdict te semble faux, touche « Signaler une erreur » : ta correction sera prioritaire la prochaine fois.",
 "La note globale est la moyenne des faits vérifiables. Une phrase « Invérifiable » ne compte pas.",
 "Barème : Vrai 9-10 · Plutôt vrai 7-8 · Approximatif 5-6 · Trompeur 3-4 · Faux 1-2.",
 "Les notes portent sur des phrases, jamais sur la personne.",
@@ -255,7 +259,7 @@ function renderWait(j){
       if(p.etat==="memoire")r=`<span class="small mute">déjà vérifié</span> ${verdictChip(p.verdict,p.note)}`;
       else if(p.type==="hors_note"||p.etat==="ignoree")r=`<span class="chip c-gris">hors note</span>`;
       else if(p.type==="opinion")r=p.etat==="sources"?`<span class="chip c-gris">opinion · ${p.sources||0} sources</span>`:`<span class="chip c-gris">opinion</span>`;
-      else if(p.etat==="sources")r=`<span class="chip c-gris">${p.sources||0} sources trouvées</span>`;
+      else if(p.etat==="sources")r=p.factcheck?`<span class="small mute">déjà fact-checké</span> <span class="chip c-orange">${esc(p.factcheck)}</span>`:`<span class="chip c-gris">${p.sources||0} preuves${p.officielles?" · "+p.officielles+" officielle"+(p.officielles>1?"s":""):""}</span>`;
       else if(p.etat==="recherche")r=`<span class="small mute dots">recherche</span>`;
       else r=`<span class="small mute">en attente</span>`;
       return`<div class="row"><span>${esc(p.titre)}</span>${r}</div>`}).join("");
@@ -290,23 +294,32 @@ function sec(icon,color,title,sub,inner,open){
 }
 function posPill(p){const k=(p||"").toLowerCase();const c=k.startsWith("pour")?"vert":k.startsWith("contre")?"rouge":"jaune";return`<span class="pill c-${c}">${esc(p||"Autre idée")}</span>`}
 
-function premiereSource(p){const s=(p.sources||[]).find(x=>/^https:\/\//.test(x.url||""));return s?s.url:""}
+function sitename(u){try{return new URL(u).hostname.replace(/^www\./,"")}catch(e){return"source"}}
+function badges(p){const b=[];
+  if(p.corrige)b.push(`<span class="chip c-vert">corrigé par toi</span>`);
+  if(p.type_source==="officiel")b.push(`<span class="chip c-vert">source officielle</span>`);
+  if(p.type_source==="factcheck")b.push(`<span class="chip c-vert">fact-check publié</span>`);
+  if(p.type_source==="memoire"||p.type_source==="correction")b.push(`<span class="chip c-gris">depuis la mémoire</span>`);
+  if(p.sans_preuve&&!p.corrige)b.push(`<span class="chip c-orange">⚠ sans preuve citée : à vérifier</span>`);
+  return b.length?`<div style="display:flex;gap:6px;flex-wrap:wrap">${b.join("")}</div>`:"";}
+function premiereSource(p){if(p.preuve_source&&/^https:\/\//.test(p.preuve_source.url||""))return p.preuve_source.url;const s=(p.sources||[]).find(x=>/^https:\/\//.test(x.url||""));return s?s.url:""}
 function court(t,n){t=String(t||"").replace(/\s+/g," ").trim();return t.length>n?t.slice(0,n-1).replace(/\s\S*$/,"")+"…":t}
 function reponse(d,faits){
   const pb=faits.filter(p=>p.note==null||p.note<=6).sort((a,b)=>(a.note??5.5)-(b.note??5.5));
   if(!pb.length)return"";
   const lignes=pb.slice(0,5).map(p=>{
     const v=p.note==null?"Invérifiable":p.verdict;
-    const exp=court((p.explication||[]).join(" "),p.note==null?160:230);
+    const exp=court(p.corrige?(p.explication||[])[0]:(p.explication||[]).join(" "),p.note==null?160:230);
     const src=premiereSource(p);
     const ic=p.note==null?"❓":p.note>=5?"⚠️":"❌";
-    return`${ic} « ${court(p.citation||p.titre_court,110)} »\n→ ${v}${p.note!=null?" ("+p.note+"/10)":""} : ${exp||"aucune source ne le confirme."}${src?"\nSource : "+src:""}`;
+    const q=p.preuve?`\nLa source dit : « ${court(p.preuve,200)} »`:"";
+    return`${ic} « ${court(p.citation||p.titre_court,110)} »\n→ ${v}${p.note!=null?" ("+p.note+"/10)":""} : ${exp||"aucune source ne le confirme."}${q}${src?"\nSource : "+src:""}`;
   });
   const S=d.score||{};
   let t=`Bonjour, j'ai vérifié les affirmations de ta vidéo une par une. Certaines ne tiennent pas :\n\n${lignes.join("\n\n")}`;
   const ok=faits.filter(p=>p.note!=null&&p.note>=7).length;
   if(ok)t+=`\n\nPour être juste : ${ok} affirmation${ok>1?"s sont exactes":" est exacte"}.`;
-  t+=`\n\nNote globale : ${S.valeur??"–"}/10. Les sources sont ci-dessus, chacun peut vérifier.`;
+  t+=`\n\nNote globale : ${S.valeur==null?"–":String(S.valeur).replace(".",",")}/10. Les sources sont ci-dessus, chacun peut vérifier.`;
   return t.length>2100?t.slice(0,2090)+"…":t;
 }
 function render(d,id){
@@ -328,7 +341,18 @@ function render(d,id){
 
   html+=sec("✓","var(--accent)","Fact check",`${faits.length} faits`,faits.map(p=>`
     <details class="item"><summary><span class="n c-${noteCol(p.note)}">${p.note??"?"}</span><div><div class="t">${esc(p.titre_court)}</div><div class="v" style="color:${COL[noteCol(p.note)]}">${esc(p.verdict)}</div></div></summary>
-    <div class="more"><div class="cite">« ${esc(p.citation)} »</div><ul>${(p.explication||[]).map(x=>`<li>${esc(x)}</li>`).join("")}</ul>${srcList(p.sources)}</div></details>`).join("")||`<p class="mute">Aucun fait vérifiable.</p>`,true);
+    <div class="more"><div class="cite">« ${esc(p.citation)} »</div>
+    ${badges(p)}
+    <ul>${(p.explication||[]).map(x=>`<li>${esc(x)}</li>`).join("")}</ul>
+    ${p.preuve?`<div class="proof">La source dit : « ${esc(p.preuve)} »${p.preuve_source&&safeUrl(p.preuve_source.url)?` <a href="${esc(p.preuve_source.url)}">${esc(sitename(p.preuve_source.url))}</a>`:""}</div>`:""}
+    ${srcList(p.sources)}
+    <button class="ghost small fixbtn" data-i="${ph.indexOf(p)}" style="padding:8px 12px;width:auto;font-size:14px">Signaler une erreur</button>
+    <form class="fixform stack" data-i="${ph.indexOf(p)}" hidden>
+      <label>Le bon verdict<select name="verdict" style="font:16px var(--body);width:100%;padding:10px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink)">${["Vrai","Plutôt vrai","Approximatif","Trompeur","Faux","Invérifiable"].map(v=>`<option>${v}</option>`).join("")}</select></label>
+      <label>Lien de ta source<input name="source" type="url" placeholder="https://…"></label>
+      <label>Pourquoi<input name="commentaire" type="text" placeholder="Ex. : il a voté contre le 16 septembre"></label>
+      <button type="submit">Enregistrer la correction</button>
+    </form></div></details>`).join("")||`<p class="mute">Aucun fait vérifiable.</p>`,true);
 
   html+=sec("“","#7a3fd1","Opinions",`${ops.length} idées, en débat`,ops.map(o=>`
     <details class="item"><summary><span class="n c-gris">?</span><div><div class="t">« ${esc(o.idee)} »</div><div class="v mute">${esc(o.statut||"Débat ouvert")}</div></div></summary>
@@ -359,6 +383,7 @@ function render(d,id){
     <div class="item">${S.nb_phrases} phrases : ${S.nb_notees} notées, ${S.nb_phrases-S.nb_notees} hors note. Seuls les faits vérifiables sont notés ; les opinions ne comptent pas dans la note.</div>
     <div class="item">Chaque phrase : Vrai 9-10 · Plutôt vrai 7-8 · Approximatif 5-6 · Trompeur 3-4 · Faux 1-2 · Invérifiable non noté. Note globale : 8 à 10 Fiable · 6 à 7,9 À nuancer · 4 à 5,9 Douteux · moins de 4 Trompeur. Les notes portent sur des phrases, pas sur la personne.</div>
     <div class="item small mute">Analyse produite par une IA${(d.modeles||[]).length?" ("+esc(d.modeles.join(", "))+")":""} à partir de la transcription et d'une recherche web. Les textes et graphiques affichés à l'écran ne sont pas lus. L'IA peut se tromper : ouvre les sources avant de partager.</div>
+    ${d.preuves?`<div class="item">Preuves utilisées : ${d.preuves.officielles} source(s) officielle(s), ${d.preuves.factchecks} fact-check(s) publié(s), ${d.preuves.pages} page(s) lue(s) en entier. Chaque verdict doit citer mot pour mot un passage de sa source ; sinon il est signalé « sans preuve citée ».</div>`:""}
     ${d.memoire?`<div class="item">Mémoire : ${d.memoire.retrouves||0} fait(s) retrouvé(s) déjà vérifiés, ${d.memoire.ajoutes||0} ajouté(s) à la mémoire. <a href="/memoire?code=${encodeURIComponent(store.get("code")||new URLSearchParams(location.search).get("code")||"")}">Voir la mémoire</a></div>`:""}
     ${(d.sources_web||[]).length?`<div class="item"><b>${d.sources_web.length} sources web consultées</b>${srcList(d.sources_web)}</div>`:""}`);
   const rep=reponse(d,faits);
@@ -368,6 +393,14 @@ function render(d,id){
     <button id="repcopy">Copier la réponse</button></div>`;
   html+=`<div class="tools"><button class="ghost" id="copy">Copier le résumé</button><a class="btn" href="/" style="text-align:center;text-decoration:none">Nouveau scan</a></div>`;
   F.innerHTML=html;
+  document.querySelectorAll(".fixbtn").forEach(b=>b.onclick=()=>{const f=document.querySelector(`.fixform[data-i="${b.dataset.i}"]`);f.hidden=!f.hidden});
+  document.querySelectorAll(".fixform").forEach(f=>f.onsubmit=async e=>{e.preventDefault();
+    const btn=f.querySelector("button");btn.textContent="Enregistrement…";btn.disabled=true;
+    const fd=new FormData(f);
+    const r=await fetch("/api/correction",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({code:code(),scan:id,index:+f.dataset.i,verdict:fd.get("verdict"),source:fd.get("source"),commentaire:fd.get("commentaire")})});
+    const j=await r.json().catch(()=>({}));
+    if(r.ok){render(j.result,id)}else{btn.disabled=false;btn.textContent=j.detail||"Erreur, réessaie"}});
   if($("#repcopy"))$("#repcopy").onclick=async()=>{
     try{await navigator.clipboard.writeText($("#reptxt").value);$("#repcopy").textContent="Réponse copiée"}catch(e){$("#reptxt").select();$("#repcopy").textContent="Sélectionnée : copie-la"}
   };
