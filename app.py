@@ -69,6 +69,21 @@ def score_label(score):
     return "Trompeur", "rouge"
 
 
+# barème : chaque verdict a sa plage de notes
+BAREME = [("globalement exact", 7, 8), ("exact", 9, 10), ("approximatif", 5, 6),
+          ("trompeur", 3, 4), ("inexact", 1, 2), ("faux", 1, 2)]
+
+
+def calibrer(verdict: str, note):
+    v = (verdict or "").lower().strip()
+    for nom, lo, hi in BAREME:
+        if v.startswith(nom):
+            if not isinstance(note, (int, float)):
+                return hi if nom != "inexact" else lo
+            return max(lo, min(hi, round(note)))
+    return note
+
+
 def compute_score(result: dict) -> dict:
     notes = []
     result["phrases"] = [p for p in result.get("phrases", []) if isinstance(p, dict)]
@@ -76,6 +91,8 @@ def compute_score(result: dict) -> dict:
         n = p.get("note")
         if str(p.get("verdict", "")).lower().startswith("invérifiable"):
             n = None
+        elif p.get("type") == "fait":
+            n = calibrer(p.get("verdict", ""), n)
         if p.get("type") == "fait" and isinstance(n, (int, float)):
             p["note"] = max(1, min(10, round(n)))
             notes.append(p["note"])
@@ -419,8 +436,10 @@ Résultats de recherche sur les positions politiques autour de : « {question} �
 {positions}
 
 Consignes :
-- Pour chaque "fait" : note de 1 à 10 (10 = exact) et verdict parmi Exact, Globalement exact, Approximatif,
-  Trompeur, Inexact, Invérifiable. Appuie-toi d'abord sur les résultats fournis, que tu cites par leur code [S..].
+- Pour chaque "fait" : note de 1 à 10 et verdict, barème strict : Exact = 9-10, Globalement exact = 7-8,
+  Approximatif = 5-6, Trompeur = 3-4, Inexact = 1-2, Invérifiable = null.
+  Pour un vote ou un événement récent, ne conclus "Inexact" que si une source fournie le contredit ;
+  sans source, préfère "Invérifiable". Appuie-toi d'abord sur les résultats fournis, que tu cites par leur code [S..].
   Si les résultats sont absents ou insuffisants, tranche avec tes connaissances solides (votes à l'Assemblée,
   dates, durées au pouvoir, chiffres publics connus) et écris "D'après les données connues" dans l'explication.
   "Invérifiable" (note null) est réservé aux affirmations qu'aucune source ni connaissance fiable ne permet
