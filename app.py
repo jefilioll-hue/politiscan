@@ -755,7 +755,11 @@ Règles :
 - Tu notes l'exactitude des phrases, jamais la personne.
 - Dans "explication", ne cite jamais les codes (M1, G6, V3…) : écris « la source », « le vote officiel », etc.
 - "pourquoi" : si l'affirmation reproche un vote ou une action à une personne ou un parti, la raison que CETTE
-  personne ou ce parti a donnée publiquement (utilise en priorité les preuves [R..]) (ex : « Le RN dit que la hausse du SMIC pèserait sur les petites
+  personne ou ce parti a donnée publiquement (utilise en priorité les preuves [R..] : compte rendu officiel de la
+  séance, exposé de l'amendement). Cite ses mots entre guillemets avec le nom de l'orateur (« Selon Jean Dupont (RN),
+  en séance : « … » »). N'attribue une intervention à un groupe que si tu es sûr de l'appartenance de l'orateur ;
+  sinon cite seulement son nom. Si le groupe visé ne s'est pas exprimé dans le passage fourni, écris-le
+  (« Le groupe X ne s'est pas exprimé en séance sur cet amendement. ») (ex : « Le RN dit que la hausse du SMIC pèserait sur les petites
   entreprises »), en 1 à 2 phrases, avec qui l'a dit, UNIQUEMENT si une preuve la rapporte. Sinon vide.
 - "portee" : si l'affirmation est utilisée comme argument (indiqué par « Utilisé pour : … »), dis en 1 à 2 phrases
   si elle prouve VRAIMENT cette thèse, même quand le chiffre est exact. Repère les décalages : nationalité ≠ origine
@@ -942,6 +946,11 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                 pr = pr + sources.recherche_google(p.get("citation", ""), noms, compteur=memoire.compter)
         try:  # la raison que la personne visée a donnée (pour ne pas laisser un reproche sans l'explication)
             _maj_phrase(jid, i, detail="Recherche de l'explication donnée par la personne visée…")
+            scr = [x["url"] for x in pr if x.get("type") == "vote" and "assemblee-nationale.fr" in x.get("url", "")
+                   and "/scrutins/" in x.get("url", "")][:2]
+            for u in scr:  # le débat officiel en séance juste avant le vote (comptes rendus de l'Assemblée)
+                _maj_phrase(jid, i, detail="Lecture du compte rendu officiel de la séance…")
+                pr += sources.debat_scrutin(u, p.get("citation", ""))
             pr += sources.raisons(p.get("citation", ""), p.get("requete", ""), p["personnes"])
         except Exception as e:
             log(jid, "raisons : " + str(e)[:150])
@@ -1173,7 +1182,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             return re.sub(r"\b[MCFVOGWPR]\d+\b", "la source", t)
         p.update(note=note, verdict=verdict, explication=[sans_codes(e) for e in strs(x.get("explication"))],
                  correction=str(x.get("correction") or "").strip()[:140],
-                 pourquoi=str(x.get("pourquoi") or "").strip()[:400],
+                 pourquoi=str(x.get("pourquoi") or "").strip()[:700],
                  portee=sans_codes(str(x.get("portee") or "").strip())[:500],
                  portee_ok=x.get("portee_ok") if isinstance(x.get("portee_ok"), bool) else None,
                  preuve=preuve if ok else "", preuve_source=(src([code]) or [None])[0] if ok else None,
@@ -1334,7 +1343,7 @@ def verifier_info(texte: str, jid: str) -> dict:
          "note": None if inv else calibrer(verdict, as_int(x.get("note"))),
          "explication": [sans_codes(e) for e in strs(x.get("explication"))] or
                         (["Aucune preuve suffisante trouvée."] if inv else []),
-         "correction": str(x.get("correction") or "").strip()[:140], "pourquoi": str(x.get("pourquoi") or "").strip()[:400],
+         "correction": str(x.get("correction") or "").strip()[:140], "pourquoi": str(x.get("pourquoi") or "").strip()[:700],
          "preuve": preuve if ok else "", "sans_preuve": (not ok and not inv),
          "sources": src([code] + strs(x.get("autres_sources"))), "type_source": pool.get(code, {}).get("type", "")}
     if p["note"] is None:

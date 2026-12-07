@@ -761,6 +761,93 @@ def chasse(citation: str, personnes: list, max_pages: int = 5) -> list:
     return out
 
 
+AN_SITE = "https://www.assemblee-nationale.fr"
+
+
+def _get_html(url: str, timeout: int = 15) -> str:
+    try:
+        r = httpx.get(url, timeout=timeout, follow_redirects=True,
+                      headers={"User-Agent": UA, "Accept-Language": "fr-FR,fr;q=0.9"})
+        return r.text if r.status_code == 200 else ""
+    except Exception as e:
+        ERRORS.append("an : " + str(e)[:100])
+        return ""
+
+
+def _texte_html(html: str) -> str:
+    try:
+        import trafilatura
+        t = trafilatura.extract(html, include_comments=False, include_tables=False, favor_recall=True) or ""
+        if len(t) > 200:
+            return t
+    except Exception:
+        pass
+    t = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", html, flags=re.S | re.I)
+    t = re.sub(r"<br\s*/?>|</p>|</div>|</li>", "\n", t, flags=re.I)
+    t = re.sub(r"<[^>]+>", " ", t)
+    import html as _h
+    return re.sub(r"[ \t]+", " ", _h.unescape(t))
+
+
+def _extrait_debat(texte: str, numero_amdt: str = "", final: bool = False, taille: int = 3500) -> str:
+    """Le passage du compte rendu qui précède le scrutin : débat sur l'amendement, ou explications de vote."""
+    t = re.sub(r"\n\s*\n+", "\n", texte or "")
+    fins = [m.start() for m in re.finditer(r"Voici le r[ée]sultat du scrutin|Je mets aux voix", t)]
+    debut = -1
+    if numero_amdt:
+        motif = rf"amendements?\s+(?:n[°o]s?\s*)?(?:[\d\s,et]*\b){numero_amdt}\b|n[°o]s?\s*(?:[\d\s,et]*\b){numero_amdt}\b"
+        m = re.search(motif, t, re.I)
+        debut = m.start() if m else -1
+    if debut < 0 and final:
+        m = re.search(r"Explications? de vote|VOTE SUR L.ENSEMBLE|vote sur l.ensemble", t, re.I)
+        debut = m.start() if m else -1
+    if debut < 0:
+        return ""
+    fin = next((f for f in fins if f > debut + 200), min(len(t), debut + taille))
+    return t[debut:min(fin + 300, debut + taille)].strip()
+
+
+def debat_scrutin(url_scrutin: str, citation: str = "") -> list:
+    """À partir d'une page de scrutin de l'Assemblée : l'exposé de l'amendement (raison de ses auteurs) et le passage
+    du compte rendu de séance juste avant le vote (interventions des groupes). Preuves de type « raison »."""
+    if "assemblee-nationale.fr" not in (url_scrutin or "") or "/scrutins/" not in url_scrutin:
+        return []
+    clef = ("debat", url_scrutin)
+    if clef in _CACHE:
+        return _CACHE[clef]
+    html = _get_html(url_scrutin)
+    if not html:
+        return []
+    out = []
+    page = _texte_html(html)
+    titre_scr = re.search(r"Scrutin public n[°o]\s*\d+[^\n]{0,400}", page)
+    titre_scr = titre_scr.group(0).strip() if titre_scr else ""
+    m_amdt = re.search(r"amendement n[°o]\s*(\d+)", titre_scr, re.I)
+    num = m_amdt.group(1) if m_amdt else ""
+    final = bool(re.search(r"l.ensemble", titre_scr, re.I))
+    liens = re.findall(r'href="([^"]+)"', html)
+    l_cr = next((l for l in liens if "/comptes-rendus/seance/" in l or "crSeanceRedirect" in l), "")
+    l_am = next((l for l in liens if "/amendements/" in l), "")
+    if l_am:  # exposé sommaire : la raison donnée par les auteurs de l'amendement
+        u = l_am if l_am.startswith("http") else AN_SITE + l_am
+        ta = _texte_html(_get_html(u))
+        m = re.search(r"Expos[ée] sommaire\s*(.{80,1800}?)(?:\n\s*\n|Partager|Imprimer|$)", ta, re.S | re.I)
+        auteurs = re.search(r"pr[ée]sent[ée] par\s*([^\n]{3,200})", ta, re.I)
+        if m:
+            out.append({"titre": f"Exposé de l'amendement n°{num}" + (f" ({auteurs.group(1).strip()[:120]})" if auteurs else ""),
+                        "url": u, "type": "raison",
+                        "texte": "Raison donnée par les auteurs de l'amendement : " + re.sub(r"\s+", " ", m.group(1)).strip()[:1500]})
+    if l_cr:  # compte rendu de séance : ce qu'ont dit les groupes juste avant le vote
+        u = l_cr if l_cr.startswith("http") else AN_SITE + l_cr
+        ext = _extrait_debat(_texte_html(_get_html(u, timeout=25)), num, final)
+        if ext:
+            out.append({"titre": "Compte rendu de la séance (débat avant le vote)", "url": u, "type": "raison",
+                        "texte": "Débat en séance juste avant ce scrutin (les orateurs sont annoncés par « La parole est à… ») : "
+                                 + re.sub(r"\s+", " ", ext)[:3500]})
+    _CACHE[clef] = out
+    return out
+
+
 def recherche_google(citation: str, personnes: list, compteur=None) -> list:
     """Une requête Gemini avec l'outil Google Search ; renvoie la synthèse sourcée comme preuve."""
     import time as _t

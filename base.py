@@ -463,8 +463,18 @@ VOTE_NATIONAL = re.compile(r"vot|assembl|d[ée]put|loi\b|lois\b|amendement|proje
 
 
 # séries Insee vérifiées (titre officiel contrôlé, série toujours mise à jour)
-INSEE = [
+INSEE = [  # identifiants vérifiés sur insee.fr le 07/12/2026 (séries « arrêtées » ignorées automatiquement)
     (re.compile(r"ch[oô]m", re.I), "001688527"),  # Taux de chômage au sens du BIT - Ensemble - France hors Mayotte - CVS
+    (re.compile(r"inflation|prix\b|vie ch[eè]re|pouvoir d.achat|co[uû]t de la vie", re.I), "011814056"),  # IPC base 2025 hors tabac
+    (re.compile(r"\bPIB\b|croissance|r[ée]cession", re.I), "011779995"),  # PIB annuel en volume, base 2020
+    (re.compile(r"\bPIB\b|croissance|r[ée]cession", re.I), "011794860"),  # PIB trimestriel en volume, CVS-CJO
+    (re.compile(r"emplois?\b|salari[ée]s|cr[ée]ations? d.emplois?", re.I), "001796852"),  # emploi salarié trimestriel, CVS
+    (re.compile(r"marges? des entreprises|profits? des entreprises|taux de marge", re.I), "011793883"),  # taux de marge des SNF
+    (re.compile(r"\bSMIC\b|salaire minimum", re.I), "000879877"),  # montant mensuel brut du SMIC (35 h)
+    (re.compile(r"\bdette\b", re.I), "010777608"),  # dette publique au sens de Maastricht, en % du PIB
+    (re.compile(r"solde migratoire|immigration nette|immigr[ée]s? (?:arriv|entr)", re.I), "001002693"),  # solde migratoire évalué
+    (re.compile(r"naissances?|natalit[ée]|f[ée]condit[ée]", re.I), "000436391"),  # naissances vivantes par mois
+    (re.compile(r"loyers?|\bIRL\b", re.I), "001515333"),  # indice de référence des loyers
 ]
 
 
