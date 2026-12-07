@@ -26,8 +26,19 @@ OFFICIELS = ["assemblee-nationale.fr", "senat.fr", "insee.fr", "vie-publique.fr"
 FIABLES = ["lemonde.fr", "afp.com", "franceinfo.fr", "francetvinfo.fr", "liberation.fr", "lefigaro.fr",
            "publicsenat.fr", "lcp.fr", "la-croix.com", "ouest-france.fr", "lesechos.fr", "20minutes.fr",
            "wikipedia.org", "euractiv.fr", "howtheyvote.eu", "factuel.afp.com", "tf1info.fr", "bfmtv.com", "leparisien.fr", "radiofrance.fr", "francebleu.fr", "france24.com", "rfi.fr",
-           "courrierinternational.com", "alternatives-economiques.fr", "les-surligneurs.com", "ipsos.com",
-           "ifop.com", "elabe.fr", "observatoire-des-inegalites.com", "mediapart.fr", "lopinion.fr", "contexte.com"]
+           "courrierinternational.com", "les-surligneurs.com", "ipsos.com",
+           "ifop.com", "elabe.fr", "contexte.com"]
+
+# Médias engagés ou militants, de tous les bords, et sites de partis : jamais utilisés comme preuve d'un verdict
+# (les sites de partis servent seulement à rapporter la raison donnée par un parti, champ « pourquoi »).
+PARTISANS = ["bonpote.com", "lvsl.fr", "regards.fr", "contre-attaque.net", "revolutionpermanente.fr",
+             "frustrationmagazine.fr", "blast-info.fr", "humanite.fr", "lemediatv.fr", "rapportsdeforce.fr",
+             "valeursactuelles.com", "causeur.fr", "frontpopulaire.fr", "bvoltaire.fr", "boulevard-voltaire.fr",
+             "breizh-info.com", "fdesouche.com", "ojim.fr", "lincorrect.org", "polemia.com", "epochtimes.fr",
+             "francesoir.fr", "europe-israel.org", "lesalonbeige.fr", "riposte-laique.com", "egaliteetreconciliation.fr",
+             "rassemblementnational.fr", "lafranceinsoumise.fr", "parti-socialiste.fr", "lesrepublicains.fr",
+             "reconquete.app", "parti-renaissance.fr", "eelv.fr", "lesecologistes.fr", "pcf.fr", "horizonsleparti.fr",
+             "medium.com", "substack.com", "over-blog.com", "wordpress.com", "blogspot.com"]
 
 STOP = set("le la les un une des du de d l et ou en au aux a à pour par sur dans que qui est sont ce cette ces "
            "son sa ses leur leurs plus moins pas ne avec sans il elle ils elles on nous vous été être fait "
@@ -47,8 +58,16 @@ def domaine(url: str) -> str:
     return (m.group(1).lower().removeprefix("www.") if m else "")
 
 
-def fiabilite(url: str) -> int:
+def partisan(url: str) -> bool:
     d = domaine(url)
+    return any(d == p or d.endswith("." + p) for p in PARTISANS)
+
+
+def fiabilite(url: str) -> int:
+    """3 officiel, 2 média reconnu, 1 autre, 0 site engagé ou partisan (exclu des preuves)."""
+    d = domaine(url)
+    if partisan(url):
+        return 0
     if any(d.endswith(o) for o in OFFICIELS) or d.endswith(".gouv.fr"):
         return 3
     if any(d.endswith(f) for f in FIABLES):
@@ -550,6 +569,8 @@ def preuves(citation: str, requete: str, personnes: list, max_pages: int = 3, vo
         if c["url"] in vus or "news.google.com" in c["url"]:
             continue
         vus.add(c["url"])
+        if partisan(c["url"]):
+            continue
         pert = len(cible & mots(c["titre"] + " " + c["extrait"]))
         if pert >= 2:
             uniques.append((fiabilite(c["url"]) * 10 + pert, c))
@@ -720,6 +741,8 @@ def chasse(citation: str, personnes: list, max_pages: int = 5) -> list:
         if c["url"] in vus or "news.google.com" in c["url"]:
             continue
         vus.add(c["url"])
+        if partisan(c["url"]):
+            continue
         pert = len(cible & mots(c["titre"] + " " + c["extrait"]))
         if pert >= 1:
             notes.append((pert * 3 + fiabilite(c["url"]) * 4, c))
@@ -784,6 +807,10 @@ def recherche_google(citation: str, personnes: list, compteur=None) -> list:
                 return l
         with ThreadPoolExecutor(max_workers=5) as ex:
             liens = list(ex.map(vrai_lien, liens))
+        liens = [l for l in liens if not partisan(l["url"])]
+        if not liens:
+            ERRORS.append("google : uniquement des sources engagées, ignorées")
+            return []
         return [{"titre": f"Recherche Google : {', '.join(l['titre'] for l in liens[:3])}",
                  "url": liens[0]["url"], "type": "google", "texte": texte[:1500], "liens": liens}]
     except Exception as e:

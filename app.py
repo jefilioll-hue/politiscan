@@ -742,6 +742,12 @@ Règles :
   indique en 1 à 2 phrases que c'est un jugement débattu, et résume les positions des deux camps si les preuves
   le permettent. Ne juge jamais un jugement de valeur Exact ou Inexact.
 - Une correction humaine [C..] ou un fact-check [F..] sur la même affirmation l'emporte.
+- N'utilise comme preuve que des sources neutres et sérieuses : sites officiels, institutions, instituts statistiques,
+  fact-checks, grands médias d'information. Un blog, un média militant ou le site d'un parti ne prouve rien.
+- COHÉRENCE : relis ta preuve. Si la source dit le contraire de ton verdict (ex. un article intitulé « toutes les fois
+  où X a voté contre Y » alors que tu dis Faux), ton verdict est incohérent : corrige-le ou mets Invérifiable.
+- Une affirmation générale et floue (« X vote contre les droits des femmes ») mélange faits et jugement : ne la note
+  Vrai ou Faux que si des votes précis la confirment ou la contredisent clairement ; sinon Approximatif ou Invérifiable.
 - Une phrase imprécise mais globalement juste n'est pas fausse : note-la Approximatif ou Globalement exact.
 - Tu notes l'exactitude des phrases, jamais la personne.
 - Dans "explication", ne cite jamais les codes (M1, G6, V3…) : écris « la source », « le vote officiel », etc.
@@ -1747,6 +1753,24 @@ def _demarrage():
             print(f"faits vérifiés importés : {n}", flush=True)
     except Exception as e:
         print("faits vérifiés :", e, flush=True)
+    try:  # retire de la mémoire les faits notés par l'IA à partir de sites engagés ou partisans
+        if not officiel._kv("purge_partisans_v1"):
+            rows = memoire._exec("SELECT id, sources FROM faits WHERE origine IS NULL OR origine = 'ia' OR origine = 'factcheck'",
+                                 fetch=True) or []
+            ids = []
+            for rid, src in rows:
+                try:
+                    urls = [x.get("url", "") for x in json.loads(src or "[]")]
+                except Exception:
+                    urls = []
+                if urls and all(sources.partisan(u) for u in urls):
+                    ids.append(rid)
+            for rid in ids:
+                memoire._exec("DELETE FROM faits WHERE id = ?", (rid,))
+            officiel._kv("purge_partisans_v1", "1")
+            print(f"mémoire : {len(ids)} faits appuyés sur des sites engagés retirés", flush=True)
+    except Exception as e:
+        print("purge partisans :", e, flush=True)
     officiel.lancer_sync()  # met à jour la base de scrutins (au plus une fois par jour)
 
     def _boucle_sync():  # le serveur peut rester éveillé plusieurs jours : on revérifie toutes les 6 h (1 mise à jour/jour max)
