@@ -568,7 +568,7 @@ def preuve_trouvee(citation: str, textes: list) -> bool:
 
 # ---------------------------------------------------------------- 5. recherche Google via Gemini (quota gratuit mensuel)
 GOOGLE_KEY = (os.environ.get("GOOGLE_SEARCH_KEY") or "").strip()  # clé d'un projet avec facturation, séparé
-GOOGLE_MODEL = os.environ.get("GEMINI_SEARCH_MODEL", "gemini-2.5-flash").strip()
+GOOGLE_MODEL = os.environ.get("GEMINI_SEARCH_MODEL", "").strip()  # vide : le plus récent disponible
 GOOGLE_MAX_MOIS = int(os.environ.get("GOOGLE_SEARCH_MAX_MOIS", "4500"))
 _GOOGLE_OFF = {"jusqu_a": 0.0}
 
@@ -599,6 +599,7 @@ def modele_google() -> str:
         noms = [(m.name or "").replace("models/", "") for m in client.models.list()]
         bons = [n for n in noms if "flash" in n and not any(
             x in n for x in ("lite", "preview", "image", "tts", "audio", "live", "embedding", "thinking", "exp"))]
+        bons = [n for n in bons if n not in _GMOD.get("refuses", set())]
         if bons and GOOGLE_MODEL not in bons:
             nom = max(bons, key=_version)
     except Exception as e:
@@ -649,7 +650,10 @@ def recherche_google(citation: str, personnes: list, compteur=None) -> list:
                  "url": liens[0]["url"], "type": "google", "texte": texte[:1500], "liens": liens}]
     except Exception as e:
         m = str(e)
-        if any(x in m for x in ("429", "RESOURCE_EXHAUSTED", "403", "PERMISSION", "billing", "FAILED_PRECONDITION")):
+        if "404" in m or "NOT_FOUND" in m:  # modèle retiré : on en choisit un autre au prochain appel
+            _GMOD.setdefault("refuses", set()).add(_GMOD.get("nom") or "")
+            _GMOD["nom"] = None
+        elif any(x in m for x in ("429", "RESOURCE_EXHAUSTED", "403", "PERMISSION", "billing", "FAILED_PRECONDITION")):
             _GOOGLE_OFF["jusqu_a"] = _t.time() + 3600  # désactivé 1 h (quota ou facturation non activée)
         ERRORS.append("google : " + m[:160])
         return []
