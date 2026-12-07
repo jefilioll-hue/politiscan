@@ -1769,7 +1769,7 @@ def _demarrage():
         print("purge historique :", e, flush=True)
     try:  # faits vérifiés à la main (Claude/Gemini, sources officielles) : importés une fois
         import faits_verifies
-        cle_ = "faits_verifies_v21"
+        cle_ = "faits_verifies_v24"
         if not officiel._kv(cle_):
             n = memoire.enregistrer({"phrases": faits_verifies.FAITS}, "", origine="verifie")
             officiel._kv(cle_, "1")
