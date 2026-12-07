@@ -71,7 +71,8 @@ def score_label(score):
 
 def compute_score(result: dict) -> dict:
     notes = []
-    for p in result.get("phrases", []):
+    result["phrases"] = [p for p in result.get("phrases", []) if isinstance(p, dict)]
+    for p in result["phrases"]:
         n = p.get("note")
         if str(p.get("verdict", "")).lower().startswith("invérifiable"):
             n = None
@@ -363,7 +364,7 @@ def search_wiki(query: str, n: int) -> list:
                   params={"action": "query", "list": "search", "srsearch": query, "format": "json", "srlimit": n})
     return [{"titre": "Wikipédia : " + x["title"],
              "url": "https://fr.wikipedia.org/wiki/" + x["title"].replace(" ", "_"),
-             "extrait": re.sub(r"<[^>]+>", "", x.get("snippet", ""))[:260]}
+             "extrait": __import__("html").unescape(re.sub(r"<[^>]+>", "", x.get("snippet", "")))[:260]}
             for x in r.json().get("query", {}).get("search", [])]
 
 
@@ -438,6 +439,23 @@ Réponds uniquement en JSON :
 "a_verifier": {{"index": 0, "resume": "1 phrase"}}}}"""
 
 
+def dicts(x) -> list:
+    return [i for i in (x if isinstance(x, list) else []) if isinstance(i, dict)]
+
+
+def strs(x) -> list:
+    if isinstance(x, str):
+        return [x]
+    return [str(i) for i in (x if isinstance(x, list) else []) if isinstance(i, (str, int, float))]
+
+
+def as_int(x):
+    try:
+        return int(x)
+    except (TypeError, ValueError):
+        return None
+
+
 def analyse(video: Path, meta: dict, jid: str) -> dict:
     transcript = transcribe(video, jid)
     if len(transcript) < 15:
@@ -449,7 +467,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     base["transcription"] = transcript
     if base.get("politique") is False:
         return base
-    phrases = base.get("phrases", [])[:12]
+    phrases = dicts(base.get("phrases"))[:12]
 
     set_job(jid, step="Recherche de sources sur le web")
     pool, items = {}, []
@@ -485,31 +503,34 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                 out.append({"titre": pool[c]["titre"], "url": pool[c]["url"]})
         return out
 
-    for x in v.get("phrases", []):
-        i = x.get("index")
+    for x in dicts(v.get("phrases")):
+        i = as_int(x.get("index"))
         if isinstance(i, int) and 0 <= i < len(phrases) and phrases[i].get("type") == "fait":
-            phrases[i].update(note=x.get("note"), verdict=x.get("verdict", ""),
-                              explication=x.get("explication", []), sources=src(x.get("sources")))
+            phrases[i].update(note=as_int(x.get("note")), verdict=str(x.get("verdict") or ""),
+                              explication=strs(x.get("explication")), sources=src(strs(x.get("sources"))))
     for p in phrases:
         if p.get("type") == "fait" and "verdict" not in p:
             p.update(note=None, verdict="Invérifiable", explication=["Aucune vérification n'a pu être faite."], sources=[])
     opinions = []
-    for o in v.get("opinions", []):
-        i = o.get("index")
-        idee = phrases[i]["citation"] if isinstance(i, int) and 0 <= i < len(phrases) else o.get("idee", "")
+    for o in dicts(v.get("opinions")):
+        i = as_int(o.get("index"))
+        idee = phrases[i].get("citation", "") if isinstance(i, int) and 0 <= i < len(phrases) else o.get("idee", "")
         opinions.append({"idee": idee, "question": o.get("question", ""), "statut": o.get("statut", "Débat ouvert"),
-                         "pour": o.get("pour", []), "contre": o.get("contre", []), "sources": src(o.get("sources"))})
-    for q in v.get("autres_camps", []):
-        for p in q.get("positions", []):
-            s = src([p.get("source")])
+                         "pour": strs(o.get("pour")), "contre": strs(o.get("contre")),
+                         "sources": src(strs(o.get("sources")))})
+    camps = dicts(v.get("autres_camps"))
+    for q in camps:
+        q["positions"] = dicts(q.get("positions"))
+        for p in q["positions"]:
+            s = src(strs(p.get("source")))
             p["source"] = s[0] if s else None
-    av = v.get("a_verifier") or {}
-    ai = av.get("index")
+    av = v.get("a_verifier") if isinstance(v.get("a_verifier"), dict) else {}
+    ai = as_int(av.get("index"))
     a_verifier = ({"titre": phrases[ai].get("titre_court", ""), "resume": av.get("resume", "")}
                   if isinstance(ai, int) and 0 <= ai < len(phrases) else None)
 
-    base.update(phrases=phrases, opinions=opinions, autres_camps=v.get("autres_camps", []),
-                candidats_2027=v.get("candidats_2027", []), a_verifier=a_verifier,
+    base.update(phrases=phrases, opinions=opinions, autres_camps=camps,
+                candidats_2027=dicts(v.get("candidats_2027")), a_verifier=a_verifier,
                 sources_web=[{"titre": r["titre"], "url": r["url"]} for r in pool.values()])
     with LOCK:
         base["modeles"] = list(dict.fromkeys(JOBS.get(jid, {}).get("modeles", [])))
@@ -547,7 +568,8 @@ def run_job(jid: str, url: str | None = None, upload_path: Path | None = None, m
         set_job(jid, status="done", step="Terminé", result=compute_score(data))
     except Exception as e:
         msg = str(e)
-        log(jid, "ERREUR : " + msg[:800])
+        import traceback
+        log(jid, "ERREUR : " + msg[:800] + "\n" + traceback.format_exc()[-1500:])
         blocked = msg.startswith("BLOQUE:")
         set_job(jid, status="error", blocked=blocked,
                 error=("Instagram (ou la plateforme) a refusé de donner la vidéo au serveur."
