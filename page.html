@@ -37,6 +37,7 @@ label{font-weight:600;display:block;margin-bottom:6px}
 .ringv{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;font:800 38px/1 var(--display);font-variant-numeric:tabular-nums}
 .ringv small{font-size:14px;color:var(--mute);font-weight:600;margin-top:4px}
 .scorebox{align-items:center!important}
+.sous{display:flex;flex-direction:column;gap:6px;border-left:3px solid var(--line);padding-left:8px;margin-top:4px}.sous .item{background:transparent}
 </style>
 </head>
 <body>
@@ -512,7 +513,7 @@ function render(d,id){
     <div class="small mute">${esc(d.orateur||"Voix non identifiée")}${m.compte?" · publiée par @"+esc(m.compte):""}${m.date?" · "+esc(m.date.replace(/(\d{4})(\d{2})(\d{2})/,"$3/$2/$1")):""}</div>
     <div class="quote">« ${esc(d.titre)} »</div>
     ${d.orientation?`<div class="small">${bd((d.orientation.bord||"").toLowerCase().includes("gauche")?"gauche":(d.orientation.bord||"").toLowerCase().includes("droite")?"droite":(d.orientation.bord||"").toLowerCase().includes("centre")?"centre":"neutre")} <span class="mute">${esc(d.orientation.raison||"")} (estimation IA)</span></div>`:""}
-    <div class="scorebox">${anneau(S.valeur)}<div class="stack" style="gap:6px;align-items:flex-start"><span class="pill c-${esc(S.couleur)}">${esc(S.label)}</span><span class="small mute">${S.nb_notees} fait${S.nb_notees>1?"s":""} noté${S.nb_notees>1?"s":""} sur ${S.nb_phrases} phrases</span></div></div>
+    <div class="scorebox">${anneau(S.valeur)}<div class="stack" style="gap:6px;align-items:flex-start"><span class="pill c-${esc(S.couleur)}">${esc(S.label)}</span><span class="small mute">${S.nb_arguments?`Moyenne de ${S.nb_arguments_notes} argument${S.nb_arguments_notes>1?"s":""} (${S.nb_notees} infos notées)`:`${S.nb_notees} fait${S.nb_notees>1?"s":""} noté${S.nb_notees>1?"s":""} sur ${S.nb_phrases} phrases`}</span></div></div>
     ${barres(ph)}
     ${S.insuffisant?`<div class="small" style="color:var(--orange)">Note calculée sur seulement ${S.nb_notees} fait${S.nb_notees>1?"s":""} vérifié${S.nb_notees>1?"s":""} sur ${S.nb_faits} : pas assez de preuves pour juger la vidéo dans son ensemble.</div>`:""}
   </div>`;
@@ -521,8 +522,8 @@ function render(d,id){
    const parts=[fx&&`<b style="color:var(--rouge)">${fx} faux</b>`,nu&&`<b style="color:var(--jaune)">${nu} à nuancer</b>`,vr&&`<b style="color:var(--vert)">${vr} juste${vr>1?"s":""}</b>`,iv&&`<b style="color:var(--gris)">${iv} invérifiable${iv>1?"s":""}</b>`].filter(Boolean);
    if(faits.length)html+=`<div class="card verif stack"><div class="small" style="font-weight:700;color:var(--mute)">En résumé</div><h3 style="margin:0">Sur ${faits.length} fait${faits.length>1?"s":""} : ${parts.join(", ")}.</h3><div>${esc(verdictVideo)}</div>${d.resume?`<div class="mute small">${esc(d.resume)}</div>`:""}</div>`;}
 
-  html+=sec("✓","var(--accent)","Fact check",`${faits.length} faits`,faits.map(p=>`
-    <details class="item"><summary><span class="n c-${noteCol(p.note)}">${p.note??"?"}</span><div><div class="t">${esc(p.titre_court)}</div><div class="v" style="color:${COL[noteCol(p.note)]}">${esc(p.verdict)}${p.portee_ok===false?` · <span style="color:var(--orange);font-weight:600">ne prouve pas la thèse${p.portee_court?" : "+esc(p.portee_court):""}</span>`:""}${p.note==null&&p.raison_inverifiable?` · <span style="font-weight:500">${esc(p.raison_inverifiable.titre)}</span>`:""}</div></div></summary>
+  const ficheFait=p=>`
+    <details class="item"><summary><span class="n c-${noteCol(p.note)}">${p.note??"?"}</span><div><div class="t">${esc(p.titre_court)}</div><div class="v" style="color:${COL[noteCol(p.note)]}">${esc(p.verdict)}${p.portee_ok===false?` · <span style="color:var(--orange);font-weight:600">ne prouve pas la thèse${(p.portee_court||p.portee)?" : "+esc(p.portee_court||court(p.portee,100)):""}</span>`:""}${p.note==null&&p.raison_inverifiable?` · <span style="font-weight:500">${esc(p.raison_inverifiable.titre)}</span>`:""}</div></div></summary>
     <div class="more"><div class="cite">« ${esc(p.citation)} »</div>
     ${p.t!=null?tcCard(p,m.lien):""}
     ${badges(p)}
@@ -539,7 +540,18 @@ function render(d,id){
       <label>Lien de ta source<input name="source" type="url" placeholder="https://…"></label>
       <label>Pourquoi<input name="commentaire" type="text" placeholder="Ex. : il a voté contre le 16 septembre"></label>
       <button type="submit">Enregistrer la correction</button>
-    </form></div></details>`).join("")+enBref(faits)||`<p class="mute">Aucun fait vérifiable.</p>`,true);
+    </form></div></details>`;
+  const ARGS=(d.arguments&&d.arguments.length)?d.arguments:faits.map((p,k)=>({id:"f"+k,titre:p.titre_court,these:p.vise,note:p.note,verdict:p.verdict,nb_infos:1,portee_ok:p.portee_ok,portee:p.portee,portee_court:p.portee_court}));
+  const deArg=a=>faits.filter(p=>(d.arguments&&d.arguments.length)?p.argument===a.id:("f"+faits.indexOf(p))===a.id);
+  const porteeBox=a=>a.portee_ok===false?(a.portee&&a.portee!==a.portee_court?`<div class="proof" style="border-color:var(--orange)"><b>Pourquoi ça ne prouve pas tout :</b> ${esc(a.portee)}</div>`:""):a.portee_ok===true&&a.portee?`<div class="proof" style="border-color:var(--vert)"><b>✓ Ce que ça prouve</b> ${esc(a.portee)}</div>`:"";
+  const carteArg=a=>{const fs=deArg(a);if(!fs.length)return"";
+    if(fs.length===1){const p=fs[0];if(a.portee_ok===false&&p.portee_ok!==false)Object.assign(p,{portee_ok:false,portee:a.portee,portee_court:a.portee_court});return ficheFait(p)}
+    const n=a.note==null?null:Math.round(a.note*10)/10;
+    return`<details class="item arg"><summary><span class="n c-${noteCol(n)}">${n==null?"?":String(n).replace(".",",")}</span><div><div class="t">${esc(a.titre)}</div><div class="v" style="color:${COL[noteCol(n)]}">${esc(a.verdict||"")} · ${fs.length} info${fs.length>1?"s":""} vérifiée${fs.length>1?"s":""}${a.nb_faux?` · <span style="color:var(--rouge);font-weight:700">dont ${a.nb_faux} fausse${a.nb_faux>1?"s":""}</span>`:""}</div>${a.portee_ok===false?`<div class="v" style="color:var(--orange);font-weight:600">⚠ Ne prouve pas vraiment la thèse${a.portee_court?" : "+esc(a.portee_court):""}</div>`:""}</div></summary>
+    <div class="more">${a.these?`<div class="small"><b>Ce que la vidéo veut prouver :</b> ${esc(a.these)}</div>`:""}${porteeBox(a)}
+    <div class="small mute">Note de l'argument = moyenne de ses infos${(()=>{const ns=fs.filter(p=>p.note!=null).map(p=>p.note);return ns.length>1?`: (${ns.join(" + ")}) ÷ ${ns.length}`:ns.length?`: ${ns[0]}`:" : aucune notée"})()}.</div>
+    <div class="sous">${fs.map(ficheFait).join("")}</div></div></details>`};
+  html+=sec("✓","var(--accent)","Fact check",`${ARGS.length} argument${ARGS.length>1?"s":""} · ${faits.length} info${faits.length>1?"s":""}`,ARGS.map(carteArg).join("")+enBref(faits)||`<p class="mute">Aucun fait vérifiable.</p>`,true);
 
   html+=sec("“","#7a3fd1","Opinions",`${ops.length} idée${ops.length>1?"s":""}, en débat`,ops.map(o=>`
     <details class="item"><summary><span class="n c-gris">⚖</span><div><div class="t">${esc(o.titre||court(o.idee,70))}</div><div class="genre">${o.genre?esc(o.genre)+" · ":""}${esc((o.statut||"Débat ouvert").toLowerCase())}</div></div></summary>

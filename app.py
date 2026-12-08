@@ -104,6 +104,18 @@ def calibrer(verdict: str, note):
     return note
 
 
+def verdict_de_note(n):
+    if n is None:
+        return "Invérifiable"
+    return "Vrai" if n >= 8.5 else "Plutôt vrai" if n >= 6.5 else "Approximatif" if n >= 4.5 else "Trompeur" if n >= 2.5 else "Faux"
+
+
+def court_phrase(t: str, n: int) -> str:
+    t = re.sub(r"\s+", " ", str(t or "")).strip()
+    t = re.split(r"(?<=[.!?])\s", t)[0]
+    return t if len(t) <= n else t[:n - 1].rsplit(" ", 1)[0] + "…"
+
+
 def compute_score(result: dict) -> dict:
     notes = []
     result["phrases"] = [p for p in result.get("phrases", []) if isinstance(p, dict)]
@@ -119,7 +131,28 @@ def compute_score(result: dict) -> dict:
             notes.append(p["note"])
         else:
             p["note"] = None
-    score = round(sum(notes) / len(notes), 1) if notes else None
+    # arguments : la note d'un argument est la moyenne des notes de ses infos ; la note de la vidéo est la moyenne
+    # des arguments (trois chiffres sur l'Allemagne comptent pour un seul argument, pas pour trois)
+    args = {a["id"]: a for a in result.get("arguments") or [] if isinstance(a, dict) and a.get("id")}
+    for k, p in enumerate(result["phrases"]):
+        if p.get("type") == "fait" and p.get("argument") not in args:
+            aid = p.get("argument") or f"f{k}"
+            args[aid] = {"id": aid, "titre": p.get("titre_court") or p.get("citation", "")[:80], "these": p.get("vise", "")}
+            p["argument"] = aid
+    for a in args.values():
+        fs = [p for p in result["phrases"] if p.get("type") == "fait" and p.get("argument") == a["id"]]
+        ns = [p["note"] for p in fs if isinstance(p.get("note"), (int, float))]
+        a["nb_infos"], a["nb_notees"] = len(fs), len(ns)
+        a["nb_faux"] = sum(1 for n in ns if n <= 2)
+        a["note"] = round(sum(ns) / len(ns), 1) if ns else None
+        a["verdict"] = verdict_de_note(a["note"])
+        if a.get("portee_ok") is None and len(fs) == 1 and isinstance(fs[0].get("portee_ok"), bool):
+            a.update(portee_ok=fs[0]["portee_ok"], portee=fs[0].get("portee", ""), portee_court=fs[0].get("portee_court", ""))
+        if a.get("portee_ok") is False and not a.get("portee_court"):
+            a["portee_court"] = court_phrase(a.get("portee", ""), 110)
+    result["arguments"] = [a for a in args.values() if a.get("nb_infos")]
+    notes_a = [a["note"] for a in result["arguments"] if a["note"] is not None]
+    score = round(sum(notes_a) / len(notes_a), 1) if notes_a else None
     label, couleur = score_label(score)
     nb_faits = sum(1 for p in result["phrases"] if p.get("type") == "fait")
     insuffisant = bool(nb_faits) and (len(notes) < 2 or len(notes) / nb_faits < 0.4)
@@ -129,7 +162,10 @@ def compute_score(result: dict) -> dict:
         "valeur": score,
         "label": label,
         "couleur": couleur,
-        "formule": (f"{score} = ({' + '.join(map(str, notes))}) ÷ {len(notes)}" if notes else "Aucun fait vérifiable"),
+        "formule": (f"{score} = ({' + '.join(str(n).replace('.', ',') for n in notes_a)}) ÷ {len(notes_a)} arguments"
+                    if notes_a else "Aucun fait vérifiable"),
+        "nb_arguments": len(result["arguments"]),
+        "nb_arguments_notes": len(notes_a),
         "nb_phrases": len(result.get("phrases", [])),
         "nb_notees": len(notes),
         "nb_faits": nb_faits,
@@ -576,6 +612,40 @@ def associer_verdicts(recus: list, paquet: list, phrases: list) -> dict:
     return out
 
 
+def regrouper_arguments(args: list, phrases: list) -> dict:
+    """Arguments de la vidéo : {id: {id, titre, these}} ; chaque phrase reçoit l'id de son argument (p["argument"]).
+    Une phrase sans argument reconnu forme son propre argument."""
+    out, par_titre = {}, {}
+    def cle(t):
+        return " ".join(sorted(_mots_cle(t)))
+    for a in args:
+        t = str(a.get("titre") or "").strip()
+        if t and cle(t) not in par_titre:
+            aid = f"a{len(out) + 1}"
+            out[aid] = {"id": aid, "titre": t[:90], "these": str(a.get("these") or "").strip()[:300]}
+            par_titre[cle(t)] = aid
+    for p in phrases:
+        if p.get("type") != "fait":
+            p.pop("argument", None)
+            continue
+        t = str(p.get("argument") or "").strip()
+        aid = par_titre.get(cle(t)) if t else None
+        if not aid and t:
+            # titre un peu différent de la liste : on prend l'argument qui partage le plus de mots
+            m = _mots_cle(t)
+            best = max(par_titre.items(), key=lambda kv: len(m & set(kv[0].split())), default=(None, None))
+            if best[0] and len(m & set(best[0].split())) >= max(2, len(m) // 2):
+                aid = best[1]
+        if not aid:
+            aid = f"a{len(out) + 1}"
+            out[aid] = {"id": aid, "titre": (t or p.get("titre_court") or "")[:90], "these": str(p.get("vise") or "")[:300]}
+            if t:
+                par_titre[cle(t)] = aid
+        p["argument"] = aid
+    utilises = {p.get("argument") for p in phrases}
+    return {k: v for k, v in out.items() if k in utilises}
+
+
 def _ocr_images(images: list, jid: str = "", limite_s: float = 330.0) -> list:
     """OCR local. Le serveur gratuit est lent : on affiche l'avancement et une estimation du temps restant."""
     debut = time.time()
@@ -820,6 +890,11 @@ Parcours la transcription EN ENTIER, du début à la fin (les vidéos-listes « 
 arguments jusqu'à la dernière phrase), et relève TOUTES les phrases-clés, en général 10 à 20 pour une vidéo
 argumentée. Un chiffre ou un fait distinct = une phrase : « l'Allemagne a créé son salaire minimum en 2015 » et
 « un institut annonçait 900 000 emplois menacés » sont DEUX faits. Garde la citation complète, avec le chiffre.
+REGROUPE ENSUITE CES PHRASES EN ARGUMENTS : un argument = une idée que l'orateur défend, avec tous les faits qui
+la soutiennent. Exemple : « l'Allemagne a créé son salaire minimum en 2015 », « un institut annonçait 900 000
+emplois menacés » et « aucune baisse de l'emploi n'a été constatée » forment UN seul argument, « L'exemple
+allemand du salaire minimum ». Vise 3 à 7 arguments pour une vidéo argumentée (jamais un argument par phrase) ;
+donne le même titre d'argument, mot pour mot, à toutes les phrases qui en font partie.
 Classe chacune :
 - "fait" : affirmation vérifiable (chiffre, date, événement, citation, loi…)
 - "opinion" : jugement, prédiction, lien de cause discutable, proposition ou valeur
@@ -845,7 +920,8 @@ message, pas la personne, et sans jugement de valeur.
 Réponds uniquement en JSON :
 {{"politique": true, "titre": "phrase la plus marquante, 8 à 20 mots", "orateur": "nom ou 'Voix non identifiée'",
 "format": "ex : Analyse face caméra sur les sondages", "resume": "3 phrases",
-"phrases": [{{"citation": "...", "titre_court": "5 à 8 mots", "type": "fait|opinion|hors_note", "requete": "...",
+"arguments": [{{"titre": "titre de l'argument, 4 à 8 mots", "these": "ce que l'orateur veut prouver avec, en une phrase"}}],
+"phrases": [{{"citation": "...", "titre_court": "5 à 8 mots", "type": "fait|opinion|hors_note", "argument": "titre exact de son argument, ou vide pour une liaison", "requete": "...",
   "genre": "pour une opinion seulement : Prévision|Lien de cause|Jugement|Proposition|Valeur",
   "personnes": ["Nom Prénom des personnalités ou partis dont parle la phrase, ex : Jordan Bardella, RN"],
   "vise": "si la phrase sert d'argument pour contredire ou appuyer une thèse précise, cette thèse en une phrase avec son auteur (ex : « Jordan Bardella : la quasi-totalité des violences de rue sont liées à l'immigration ») ; sinon vide",
@@ -924,8 +1000,19 @@ Règles :
   compte pas pour celle-ci.
 - Faux (note 0) seulement si ta preuve, recopiée d'une source, contredit clairement l'affirmation. Sans une telle
   preuve, mets Invérifiable : on n'accuse jamais quelqu'un d'erreur sans le montrer.
+- "argument" (en plus, une seule fois) : quand les affirmations listées font partie d'un même argument
+  (« Argument : … — l'orateur veut prouver : … »), dis si, ENSEMBLE et en les supposant exactes, elles prouvent
+  vraiment ce que l'orateur veut prouver. Cherche les décalages de comparaison : créer quelque chose ≠ l'augmenter
+  (l'Allemagne a CRÉÉ un salaire minimum en partant de zéro, ce n'est pas une forte hausse d'un salaire minimum
+  déjà élevé), un pays ≠ un autre (taille, niveau de départ, système), une époque ≠ aujourd'hui, un cas ≠ une
+  règle générale, une prévision ratée ≠ la preuve de l'inverse. "portee_ok" : true, false (décalage), ou null.
+  "portee_court" : OBLIGATOIRE si false, la raison concrète en 15 mots maximum, compréhensible sans rien d'autre
+  (ex : « Création d'un salaire minimum à 8,50 €, pas une hausse : comparaison partielle »).
+  "portee" : 1 à 3 phrases simples qui expliquent ce que l'argument prouve et ce qu'il ne prouve pas.
+  Même exigence quel que soit le camp.
 Réponds uniquement en JSON :
-{{"faits": [{{"index": 0, "citation": "six premiers mots de l'affirmation", "verdict": "...", "note": 7, "explication": ["1 à 3 phrases claires"], "correction": "", "pourquoi": "", "portee": "", "portee_ok": null, "portee_court": "",
+{{"argument": {{"portee_ok": null, "portee_court": "", "portee": ""}},
+"faits": [{{"index": 0, "citation": "six premiers mots de l'affirmation", "verdict": "...", "note": 7, "explication": ["1 à 3 phrases claires"], "correction": "", "pourquoi": "", "portee": "", "portee_ok": null, "portee_court": "",
   "preuve": "extrait recopié mot pour mot", "source": "O2", "autres_sources": ["W3"]}}]}}"""
 
 PROMPT_CONTEXTE = """Tu analyses une vidéo politique française pour une application neutre.
@@ -1060,6 +1147,8 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     orateur = base.get("orateur") or ""
     for p in phrases:
         p["personnes"] = strs(p.get("personnes"))
+    arguments = regrouper_arguments(dicts(base.get("arguments")), phrases)
+    log(jid, f"{sum(1 for p in phrases if p.get('type') == 'fait')} faits regroupés en {len(arguments)} arguments")
     partiel(jid, titre=base.get("titre", ""), orateur=orateur,
             phrases=[{"titre": p.get("titre_court", ""), "type": p.get("type", ""), "etat": "attente"} for p in phrases])
 
@@ -1236,6 +1325,9 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     lignes = {}
     for i in faits_idx:
         txt = f"[{i}] « {phrases[i].get('citation', '')} »"
+        a_ = arguments.get(phrases[i].get("argument"))
+        if a_:
+            txt += f"\n   Argument : {a_['titre']} — l'orateur veut prouver : {a_.get('these') or '?'}"
         if str(phrases[i].get("vise") or "").strip():
             txt += f"\n   Utilisé pour : {str(phrases[i]['vise']).strip()[:300]}"
         for pv in preuves_par.get(i, []):
@@ -1261,7 +1353,10 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                         detail="Déjà vérifié : résultat et source repris")
     a_juger = [i for i in faits_idx if i not in verdicts]
     log(jid, f"{len(faits_idx) - len(a_juger)} fait(s) repris de la mémoire, {len(a_juger)} à juger par l'IA")
-    paquets = [a_juger[k:k + 3] for k in range(0, len(a_juger), 3)]
+    paquets = []
+    for aid in dict.fromkeys(phrases[i].get("argument") for i in a_juger):
+        groupe = [i for i in a_juger if phrases[i].get("argument") == aid]
+        paquets += [groupe[k:k + 4] for k in range(0, len(groupe), 4)]
     echec_ia = set()  # faits que l'IA n'a pas pu analyser (quota, panne)
 
     limite = {"fin": None}  # heure limite des passes de rattrapage (pour qu'un scan ne dure jamais 15 min)
@@ -1286,6 +1381,13 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                                                  transcript=transcript[:2500],
                                                  items="\n\n".join(lignes[i] for i in paquet)), jid, attendre=attendre)
                 recus = dicts(v.get("faits"))
+                arg_v = v.get("argument") if isinstance(v.get("argument"), dict) else {}
+                aid = phrases[paquet[0]].get("argument")
+                if aid in arguments and arg_v and all(phrases[i_].get("argument") == aid for i_ in paquet):
+                    po = arg_v.get("portee_ok")
+                    arguments[aid].update(portee_ok=po if isinstance(po, bool) else None,
+                                          portee=str(arg_v.get("portee") or "").strip()[:500],
+                                          portee_court=str(arg_v.get("portee_court") or "").strip()[:110])
                 attribues = associer_verdicts(recus, paquet, phrases)
                 if len(recus) != len(paquet):
                     log(jid, f"paquet {n + 1} : {len(recus)} réponses pour {len(paquet)} faits, "
@@ -1471,12 +1573,15 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                  pourquoi=str(x.get("pourquoi") or "").strip()[:700],
                  portee=sans_codes(str(x.get("portee") or "").strip())[:500],
                  portee_ok=x.get("portee_ok") if isinstance(x.get("portee_ok"), bool) else None,
-                 portee_court=sans_codes(str(x.get("portee_court") or "").strip())[:90],
+                 portee_court=(sans_codes(str(x.get("portee_court") or "").strip())
+                               or (court_phrase(sans_codes(str(x.get("portee") or "")), 100) if x.get("portee_ok") is False else ""))[:110],
                  preuve=preuve if ok else "", preuve_source=(src([code]) or [None])[0] if ok else None,
                  sources=src([code] + strs(x.get("autres_sources"))),
                  type_source=pool.get(code, {}).get("type", ""))
         if verdict.lower().startswith("invérifiable"):
             p["raison_inverifiable"] = raison_inverif(i, x)
+
+    base["arguments"] = list(arguments.values())
 
     # ---- opinions, autres camps, candidats 2027
     set_job(jid, step="Positions des autres camps", progress=90)
