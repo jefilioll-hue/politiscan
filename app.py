@@ -829,6 +829,8 @@ def as_int(x):
 
 def analyse(video: Path, meta: dict, jid: str) -> dict:
     from concurrent.futures import ThreadPoolExecutor
+    t_scan = JOBS.get(jid, {}).get("created") or time.time()  # chrono depuis l'appui sur « partager »
+    log(jid, f"chrono : vidéo récupérée à {int(time.time() - t_scan)} s")
     lien = meta.get("lien", "")
     transcript = None
     try:
@@ -849,6 +851,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     meta_txt = json.dumps({k: v for k, v in meta.items() if v and k not in ("lien", "miniature")},
                           ensure_ascii=False)[:1500]
 
+    log(jid, f"chrono : transcription prête à {int(time.time() - t_scan)} s")
     set_job(jid, step="Repérage des affirmations", progress=30)
     partiel(jid, transcription=transcript[:600])
     base = llm_json(PROMPT_EXTRACT.format(today=time.strftime("%d/%m/%Y"), meta=meta_txt, transcript=transcript[:12000]), jid)
@@ -997,7 +1000,29 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             txt += "\n   (aucune preuve trouvée)"
         lignes[i] = txt
 
+    # ---- « positions des autres camps » : calculé en tâche de fond pendant la notation des faits
+    def calc_contexte():
+        extra, lignes_p = {}, []
+        try:
+            for q in filter(None, [base.get("requete_positions"),
+                                   (base.get("question_principale") or "") + " position partis 2027"]):
+                for r in web_search(q, 4):
+                    code = f"P{len(extra) + 1}"
+                    extra[code] = {**r, "texte": r.get("extrait", "")}
+                    lignes_p.append(f"{code} : {r['titre']} — {r['extrait']}")
+            ops = "\n".join(f"[{i}] « {p.get('citation', '')} »" for i, p in enumerate(phrases) if p.get("type") == "opinion")
+            v_ = llm_json(PROMPT_CONTEXTE.format(today=time.strftime("%d/%m/%Y"), transcript=transcript[:4000],
+                                                 opinions=ops or "(aucune)", question=base.get("question_principale", ""),
+                                                 positions="\n".join(lignes_p) or "(aucun résultat)"), jid)
+        except Exception as e:
+            log(jid, "contexte échoué : " + str(e)[:200])
+            v_ = {}
+        return v_, extra
+    ex_ctx = ThreadPoolExecutor(max_workers=1)
+    fut_ctx = ex_ctx.submit(calc_contexte)
+
     # ---- verdicts, par paquets de 3 affirmations (prompts courts = plus fiables, quotas respectés)
+    log(jid, f"chrono : preuves réunies à {int(time.time() - t_scan)} s")
     set_job(jid, step="Vérification et notation des faits", progress=78)
     verdicts = {}
     paquets = [faits_idx[k:k + 3] for k in range(0, len(faits_idx), 3)]
@@ -1006,12 +1031,17 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     limite = {"fin": None}  # heure limite des passes de rattrapage (pour qu'un scan ne dure jamais 15 min)
 
     def juger(paquets, attendre=0):
-        for n, paquet in enumerate(paquets):
+        # les paquets partent en parallèle (3 à la fois) : c'était l'étape la plus longue quand ils passaient un par un
+        with ThreadPoolExecutor(max_workers=3) as ex_j:
+            list(ex_j.map(lambda np_: juger_un(np_[0], np_[1], len(paquets), attendre), enumerate(paquets)))
+
+    def juger_un(n, paquet, total, attendre):
+        if True:
             if limite["fin"] is not None:
                 reste = limite["fin"] - time.time()
                 if reste <= 5:
-                    log(jid, f"rattrapage arrêté (temps max atteint) : {len(paquets) - n} paquet(s) non rejugé(s)")
-                    break
+                    log(jid, f"rattrapage arrêté (temps max atteint) : paquet {n + 1}/{total} non rejugé")
+                    return
                 attendre = max(0, min(attendre, int(reste)))
             for i_ in paquet:
                 _maj_phrase(jid, i_, etat="analyse", detail="Lecture des preuves et notation…")
@@ -1037,7 +1067,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                             _maj_phrase(jid, i, etat="verdict", verdict=libelle(vb),
                                         note=calibrer(vb, as_int(x.get("note"))),
                                         detail=court_detail(x))
-                log(jid, f"paquet {n + 1}/{len(paquets)} : {len(recus)} verdicts reçus pour {len(paquet)} faits")
+                log(jid, f"paquet {n + 1}/{total} : {len(recus)} verdicts reçus pour {len(paquet)} faits")
             except Exception as e:
                 log(jid, "verdict paquet échoué : " + str(e)[:300])
                 for i_ in paquet:
@@ -1046,7 +1076,8 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
 
     juger(paquets)
     set_job(jid, progress=88)
-    limite["fin"] = time.time() + 90  # au plus 1 min 30 de rattrapage en plus
+    log(jid, f"chrono : verdicts principaux à {int(time.time() - t_scan)} s")
+    limite["fin"] = time.time() + 40  # au plus 40 s de rattrapage : le scan doit rester sous 2 min
 
     # ---- l'IA a parfois oublié des faits (ex : 1 verdict reçu pour 3) ou conclu « invérifiable » malgré des preuves :
     # on rejuge ces faits un par un (prompt court), sans jamais écraser un verdict déjà valable
@@ -1095,7 +1126,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             juger([ids[k:k + 3] for k in range(0, len(ids), 3)], attendre=30)
     # ---- dernier recours gratuit : « chasse » (3 formulations, 2 moteurs, plus de pages) pour les faits encore sans verdict
     encore = [i for i in faits_idx if invalide(i)][:5]
-    if encore and time.time() > limite["fin"] - 20:
+    if encore and time.time() > limite["fin"] - 30:
         log(jid, f"chasse sautée (temps max atteint) : {len(encore)} faits restent sans verdict")
         encore = []
     if encore:
@@ -1206,21 +1237,14 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
 
     # ---- opinions, autres camps, candidats 2027
     set_job(jid, step="Positions des autres camps", progress=90)
-    pos_lines = []
-    for q in filter(None, [base.get("requete_positions"),
-                           (base.get("question_principale") or "") + " position partis 2027"]):
-        for r in web_search(q, 4):
-            code = f"P{len(pool) + 1}"
-            pool[code] = {**r, "texte": r.get("extrait", "")}
-            pos_lines.append(f"{code} : {r['titre']} — {r['extrait']}")
-    ops_txt = "\n".join(f"[{i}] « {p.get('citation', '')} »" for i, p in enumerate(phrases) if p.get("type") == "opinion")
     try:
-        v = llm_json(PROMPT_CONTEXTE.format(today=time.strftime("%d/%m/%Y"), transcript=transcript[:4000],
-                                            opinions=ops_txt or "(aucune)", question=base.get("question_principale", ""),
-                                            positions="\n".join(pos_lines) or "(aucun résultat)"), jid)
+        v, extra_ctx = fut_ctx.result(timeout=30)
+        pool.update(extra_ctx)
     except Exception as e:
-        log(jid, "contexte échoué : " + str(e)[:200])
+        log(jid, "contexte trop long ou échoué : " + str(e)[:200])
         v = {}
+    ex_ctx.shutdown(wait=False)
+    log(jid, f"chrono : scan terminé à {int(time.time() - t_scan)} s")
     opinions = []
     for o in dicts(v.get("opinions")):
         i = as_int(o.get("index"))

@@ -155,14 +155,10 @@ def fichier(personne: str) -> list:
 
 # ---------------------------------------------------------------- historique des scans
 def _scans_table():
-    with _LOCK:
-        cur = conn().cursor()
-        cur.execute("""CREATE TABLE IF NOT EXISTS scans (
+    _exec("""CREATE TABLE IF NOT EXISTS scans (
             id TEXT PRIMARY KEY, cree DOUBLE PRECISION, titre TEXT, orateur TEXT, lien TEXT,
             score DOUBLE PRECISION, label TEXT, couleur TEXT, bord TEXT, nb_faits INTEGER,
             nb_faux INTEGER, nb_vrais INTEGER, resultat TEXT)""")
-        if not DB_URL:
-            _conn.commit()
 
 
 _scans_ok = False
@@ -282,11 +278,7 @@ def maj_scan(sid: str, result: dict):
 # ---------------------------------------------------------------- compteur d'usage (quotas gratuits)
 def compter(cle_: str, n: int = 1) -> int:
     """Incrémente et renvoie le compteur (ex. « google-2026-12 »)."""
-    with _LOCK:
-        cur = conn().cursor()
-        cur.execute("CREATE TABLE IF NOT EXISTS usage (cle TEXT PRIMARY KEY, n INTEGER)")
-        if not DB_URL:
-            _conn.commit()
+    _exec("CREATE TABLE IF NOT EXISTS usage (cle TEXT PRIMARY KEY, n INTEGER)")
     row = _exec("SELECT n FROM usage WHERE cle = ?", (cle_,), fetch=True)
     if row:
         _exec("UPDATE usage SET n = n + ? WHERE cle = ?", (n, cle_))
