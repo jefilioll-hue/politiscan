@@ -786,6 +786,9 @@ Règles :
   indique en 1 à 2 phrases que c'est un jugement débattu, et résume les positions des deux camps si les preuves
   le permettent. Ne juge jamais un jugement de valeur Exact ou Inexact.
 - Une correction humaine [C..] ou un fact-check [F..] sur la même affirmation l'emporte.
+- Une preuve [M..] (ancienne vérification de l'appli) n'est pas une source en soi : elle ne compte que si elle
+  contient un extrait de source à recopier dans "preuve". « Déjà vérifié » ou « confirmé par des vérifications
+  antérieures » ne justifie rien. Sans extrait de source : cherche dans les autres preuves, sinon Invérifiable.
 - HORS SUJET : une preuve (même [C..] ou [M..]) qui parle d'un autre sujet que l'affirmation ne prouve rien.
   Ex : l'affirmation porte sur les recettes d'un programme, la preuve sur la hausse de la dette : ignore-la.
   Ne mets jamais Inexact parce qu'une preuve parle d'autre chose : sans preuve sur le même sujet, c'est Invérifiable.
