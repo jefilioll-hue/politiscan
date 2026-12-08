@@ -25,6 +25,12 @@ def cle(nom: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", n).strip("-")
 
 
+# mots trop courants dans les vidéos politiques pour prouver que deux affirmations parlent de la même chose
+GENERIQUES = set("milliard milliards million millions euros euro france francais francaise francaises francais "
+                 "ans annee annees depuis tous tout toute toutes fait faire font dit entre contre mais comme aussi "
+                 "tres chaque cent pourcent fois aujourd hui gens pays etat gouvernement".split())
+
+
 def mots(t: str) -> set:
     n = unicodedata.normalize("NFKD", t or "").encode("ascii", "ignore").decode().lower()
     return {w for w in re.findall(r"[a-z0-9]{3,}", n) if w not in STOP}
@@ -129,7 +135,7 @@ def chercher(personnes: list, texte: str, limite: int = 3) -> list:
         rows = _exec(f"SELECT {COLS} FROM faits WHERE personne IN ({marks})", tuple(cles), fetch=True)
     if len(rows) < 50:
         rows += _exec(f"SELECT {COLS} FROM faits ORDER BY cree DESC LIMIT 300", fetch=True)
-    cible = mots(texte)
+    cible = mots(texte) - GENERIQUES
     vus, scores = set(), []
     for r in rows:
         if r[2] in vus:
@@ -137,7 +143,8 @@ def chercher(personnes: list, texte: str, limite: int = 3) -> list:
         vus.add(r[2])
         commun = len(cible & mots(r[2] + " " + (r[3] or "")))
         bonus = (2 if r[0] in cles else 0) + (3 if r[11] in ("correction", "verifie") else 0)
-        if commun >= 3 or (commun >= 2 and bonus):
+        # au moins 3 mots porteurs de sens en commun, et une part suffisante de l'affirmation
+        if commun >= 3 and commun / max(len(cible), 1) >= 0.25:
             scores.append((commun + bonus, r))
     scores.sort(key=lambda x: -x[0])
     return [_row(r) for _, r in scores[:limite]]

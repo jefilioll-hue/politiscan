@@ -786,6 +786,9 @@ Règles :
   indique en 1 à 2 phrases que c'est un jugement débattu, et résume les positions des deux camps si les preuves
   le permettent. Ne juge jamais un jugement de valeur Exact ou Inexact.
 - Une correction humaine [C..] ou un fact-check [F..] sur la même affirmation l'emporte.
+- HORS SUJET : une preuve (même [C..] ou [M..]) qui parle d'un autre sujet que l'affirmation ne prouve rien.
+  Ex : l'affirmation porte sur les recettes d'un programme, la preuve sur la hausse de la dette : ignore-la.
+  Ne mets jamais Inexact parce qu'une preuve parle d'autre chose : sans preuve sur le même sujet, c'est Invérifiable.
 - N'utilise comme preuve que des sources neutres et sérieuses : sites officiels, institutions, instituts statistiques,
   fact-checks, grands médias d'information. Un blog, un média militant ou le site d'un parti ne prouve rien.
 - COHÉRENCE : relis ta preuve. Si la source dit le contraire de ton verdict (ex. un article intitulé « toutes les fois
@@ -965,7 +968,8 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             hits = [h for h in hits if h.get("origine") in ("correction", "verifie")]
             pr = [x for x in pr if x["type"] == "correction"]
         texte_p = p.get("citation", "") + " " + p.get("titre_court", "")
-        forte = any(h.get("origine") in ("correction", "verifie") for h in hits) or (
+        # la mémoire ne remplace la recherche que si elle parle vraiment de la même chose
+        forte = any(h.get("origine") in ("correction", "verifie") and memoire_proche(h, texte_p, 0.45) for h in hits) or (
             any(h.get("preuve") and memoire_proche(h, texte_p) for h in hits) and not parle_vote)
         if forte:
             _maj_phrase(jid, i, detail="Déjà vérifié : on réutilise la mémoire (sans Google)")
