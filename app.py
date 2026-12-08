@@ -786,9 +786,9 @@ Règles :
   indique en 1 à 2 phrases que c'est un jugement débattu, et résume les positions des deux camps si les preuves
   le permettent. Ne juge jamais un jugement de valeur Exact ou Inexact.
 - Une correction humaine [C..] ou un fact-check [F..] sur la même affirmation l'emporte.
-- Une preuve [M..] (ancienne vérification de l'appli) n'est pas une source en soi : elle ne compte que si elle
-  contient un extrait de source à recopier dans "preuve". « Déjà vérifié » ou « confirmé par des vérifications
-  antérieures » ne justifie rien. Sans extrait de source : cherche dans les autres preuves, sinon Invérifiable.
+- Une preuve [M..] (fait déjà vérifié par l'appli) contient l'extrait de la vraie source d'origine : recopie cet
+  extrait dans "preuve" et donne le code [M..]. Dans "explication", cite la source d'origine (Insee, Cour des
+  comptes…), jamais « des vérifications antérieures ».
 - HORS SUJET : une preuve (même [C..] ou [M..]) qui parle d'un autre sujet que l'affirmation ne prouve rien.
   Ex : l'affirmation porte sur les recettes d'un programme, la preuve sur la hausse de la dette : ignore-la.
   Ne mets jamais Inexact parce qu'une preuve parle d'autre chose : sans preuve sur le même sujet, c'est Invérifiable.
@@ -815,11 +815,13 @@ Règles :
   exact, mais il porte sur la nationalité et non sur l'origine : il ne permet ni de confirmer ni de réfuter la
   thèse sur l'immigration. » Applique la même exigence quel que soit le camp. Vide si la phrase n'est pas un argument.
 - "portee_ok" : true si l'affirmation prouve bien ce qu'on lui fait dire, false s'il y a un décalage, null si sans objet.
+- "portee_court" : si portee_ok est false, la raison du décalage en 10 mots maximum, simple et concrète
+  (ex : « chiffre de 2013, pas valable aujourd'hui », « porte sur la nationalité, pas l'origine »). Sinon vide.
 - "correction" : si le fait n'est pas exact, la vérité en 12 mots maximum, simple et directe
   (ex : « Il a voté pour, pas contre », « Le chômage est à 7,4 %, pas 10 % »). Vide si le fait est exact ou invérifiable.
 
 Réponds uniquement en JSON :
-{{"faits": [{{"index": 0, "verdict": "...", "note": 7, "explication": ["1 à 3 phrases claires"], "correction": "", "pourquoi": "", "portee": "", "portee_ok": null,
+{{"faits": [{{"index": 0, "verdict": "...", "note": 7, "explication": ["1 à 3 phrases claires"], "correction": "", "pourquoi": "", "portee": "", "portee_ok": null, "portee_court": "",
   "preuve": "extrait recopié mot pour mot", "source": "O2", "autres_sources": ["W3"]}}]}}"""
 
 PROMPT_CONTEXTE = """Tu analyses une vidéo politique française pour une application neutre.
@@ -948,6 +950,8 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         except Exception as e:
             log(jid, "rapport principal : " + str(e)[:200])
 
+    reprises = {}  # i -> fait de la mémoire repris tel quel
+
     def collecte(i):
         p = phrases[i]
         _maj_phrase(jid, i, etat="recherche", detail="Recherche dans la mémoire de l'appli…")
@@ -974,6 +978,19 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         # la mémoire ne remplace la recherche que si elle parle vraiment de la même chose
         forte = any(h.get("origine") in ("correction", "verifie") and memoire_proche(h, texte_p, 0.45) for h in hits) or (
             any(h.get("preuve") and memoire_proche(h, texte_p) for h in hits) and not parle_vote)
+        # fait déjà vérifié qui dit la même chose, avec sa preuve d'origine et sa source : on le reprend tel quel
+        # (pas d'IA, pas d'attente). Sauf si la phrase sert d'argument à une thèse : il faut alors juger la portée.
+        if not str(p.get("vise") or "").strip():
+            for h in hits:
+                proche_ = memoire_proche(h, texte_p, 0.6 if h.get("origine") in ("correction", "verifie") else 0.75)
+                a_source = h.get("preuve") and any(s_.get("url") for s_ in (h.get("sources") or []))
+                if proche_ and a_source and h.get("note") is not None and (
+                        not parle_vote or h.get("origine") in ("correction", "verifie")):
+                    reprises[i] = h
+                    break
+        if i in reprises:
+            _maj_phrase(jid, i, detail="Déjà vérifié avec sa source : on reprend le résultat")
+            return i, pr, len(hits)
         if forte:
             _maj_phrase(jid, i, detail="Déjà vérifié : on réutilise la mémoire (sans Google)")
         if not forte:
@@ -1073,7 +1090,17 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     log(jid, f"chrono : preuves réunies à {int(time.time() - t_scan)} s")
     set_job(jid, step="Vérification et notation des faits", progress=78)
     verdicts = {}
-    paquets = [faits_idx[k:k + 3] for k in range(0, len(faits_idx), 3)]
+    for i, h in reprises.items():
+        code_m = next((c for c, pv in pool.items() if pv.get("type") in ("memoire", "correction")
+                       and h["affirmation"] in pv.get("texte", "") and pv in preuves_par.get(i, [])), None)
+        if code_m:
+            verdicts[i] = {"verdict": h["verdict"], "note": h["note"], "explication": h.get("explication") or [],
+                           "preuve": h["preuve"], "source": code_m, "reprise": True}
+            _maj_phrase(jid, i, etat="verdict", verdict=libelle(h["verdict"]), note=h["note"],
+                        detail="Déjà vérifié : résultat et source repris")
+    a_juger = [i for i in faits_idx if i not in verdicts]
+    log(jid, f"{len(faits_idx) - len(a_juger)} fait(s) repris de la mémoire, {len(a_juger)} à juger par l'IA")
+    paquets = [a_juger[k:k + 3] for k in range(0, len(a_juger), 3)]
     echec_ia = set()  # faits que l'IA n'a pas pu analyser (quota, panne)
 
     limite = {"fin": None}  # heure limite des passes de rattrapage (pour qu'un scan ne dure jamais 15 min)
@@ -1277,6 +1304,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                  pourquoi=str(x.get("pourquoi") or "").strip()[:700],
                  portee=sans_codes(str(x.get("portee") or "").strip())[:500],
                  portee_ok=x.get("portee_ok") if isinstance(x.get("portee_ok"), bool) else None,
+                 portee_court=sans_codes(str(x.get("portee_court") or "").strip())[:90],
                  preuve=preuve if ok else "", preuve_source=(src([code]) or [None])[0] if ok else None,
                  sources=src([code] + strs(x.get("autres_sources"))),
                  type_source=pool.get(code, {}).get("type", ""))
@@ -1471,7 +1499,7 @@ def run_refaire_fait(jid: str, sid: str, i: int):
         if trouve:
             p.pop("raison_inverifiable", None)
             for k in ("verdict", "note", "explication", "correction", "pourquoi", "preuve", "sans_preuve", "sources",
-                      "type_source"):
+                      "type_source", "portee", "portee_ok", "portee_court", "preuve_source"):
                 if k in f:
                     p[k] = f[k]
             if f.get("type") == "opinion":
