@@ -322,6 +322,31 @@ GROQ_MODELS = [m.strip() for m in os.environ.get(
 # modèles épuisés : {nom: heure jusqu'à laquelle on l'évite}
 COOLDOWN: dict = {}
 
+# Fournisseurs d'IA gratuits supplémentaires (API compatibles OpenAI). Chacun a ses propres quotas :
+# quand Groq ou Gemini sont « en pause », on bascule tout de suite sur un autre au lieu d'attendre.
+#   MISTRAL_API_KEY    : console.mistral.ai, offre « Experiment » gratuite (sans carte bancaire, quotas par modèle)
+#   OPENROUTER_API_KEY : openrouter.ai, modèles « :free »
+#   NVIDIA_API_KEY     : build.nvidia.com, gratuit
+AUTRES_IA = [
+    ("mistral", "https://api.mistral.ai/v1/chat/completions", os.environ.get("MISTRAL_API_KEY", "").strip(),
+     [m.strip() for m in os.environ.get("MISTRAL_MODELS", "mistral-medium-latest,mistral-small-latest,mistral-large-latest").split(",") if m.strip()], True),
+    ("openrouter", "https://openrouter.ai/api/v1/chat/completions", os.environ.get("OPENROUTER_API_KEY", "").strip(),
+     [m.strip() for m in os.environ.get("OPENROUTER_MODELS", "openai/gpt-oss-120b:free,meta-llama/llama-3.3-70b-instruct:free").split(",") if m.strip()], False),
+    ("nvidia", "https://integrate.api.nvidia.com/v1/chat/completions", os.environ.get("NVIDIA_API_KEY", "").strip(),
+     [m.strip() for m in os.environ.get("NVIDIA_MODELS", "openai/gpt-oss-120b,meta/llama-3.3-70b-instruct").split(",") if m.strip()], False),
+]
+
+
+def _openai_compat(url: str, key: str, model: str, prompt: str, json_mode: bool) -> str:
+    corps = {"model": model, "temperature": 0.2, "messages": [{"role": "user", "content": prompt}]}
+    if json_mode:
+        corps["response_format"] = {"type": "json_object"}
+    r = httpx.post(url, headers={"Authorization": f"Bearer {key}"}, json=corps, timeout=90)
+    if r.status_code in (402, 413, 429):
+        raise QuotaError(r.text[:200])
+    r.raise_for_status()
+    return r.json()["choices"][0]["message"]["content"] or ""
+
 
 class QuotaError(Exception):
     pass
@@ -446,33 +471,49 @@ def llm_json(prompt: str, jid: str, attendre: int = 0) -> dict:
 
 def _llm_json(prompt: str, jid: str) -> dict:
     chain = []
-    if GEMINI_KEY:
-        chain += [("gemini", m) for m in modeles_gemini()]
+    # Mistral d'abord : gros quotas gratuits, rapide et bon en français ; puis Groq, Gemini et les autres
+    for nom, url, cle_, modeles, jm in AUTRES_IA[:1]:
+        if cle_:
+            chain += [(nom, m) for m in modeles]
     if GROQ_KEY:
         chain += [("groq", m) for m in modeles_groq()]
+    if GEMINI_KEY:
+        chain += [("gemini", m) for m in modeles_gemini()]
+    for nom, url, cle_, modeles, jm in AUTRES_IA[1:]:
+        if cle_:
+            chain += [(nom, m) for m in modeles]
     if not chain:
         raise RuntimeError("Aucune clé IA configurée (GROQ_API_KEY ou GEMINI_API_KEY).")
+    autres = {nom: (url, cle_, jm) for nom, url, cle_, modeles, jm in AUTRES_IA}
     errors = []
     for prov, model in chain:
-        if COOLDOWN.get(model, 0) > time.time():
+        if COOLDOWN.get(prov + ":" + model, 0) > time.time():
             continue
+        model_cle = prov + ":" + model
         try:
-            text = _gemini(model, prompt) if prov == "gemini" else _groq(model, prompt)
+            if prov == "gemini":
+                text = _gemini(model, prompt)
+            elif prov == "groq":
+                text = _groq(model, prompt)
+            else:
+                u_, k_, jm_ = autres[prov]
+                text = _openai_compat(u_, k_, model, prompt, jm_)
             data = extract_json(text)
             with LOCK:
                 JOBS.get(jid, {}).setdefault("modeles", []).append(model)
             return data
         except QuotaError:
-            COOLDOWN[model] = time.time() + (75 if prov == "groq" else 15 * 60)  # Groq : limite par minute
+            # Groq et Mistral : limites par minute ; Gemini et les autres : souvent par jour
+            COOLDOWN[model_cle] = time.time() + {"groq": 60, "mistral": 20}.get(prov, 15 * 60)
             errors.append(f"{model} : quota atteint")
         except Exception as e:
             m_ = str(e).lower()
             if "timed out" in m_ or "timeout" in m_:
-                COOLDOWN[model] = time.time() + 10 * 60  # modèle trop lent en ce moment : on passe au suivant
+                COOLDOWN[model_cle] = time.time() + 10 * 60  # modèle trop lent en ce moment : on passe au suivant
             elif "503" in m_ or "unavailable" in m_ or "overloaded" in m_:
-                COOLDOWN[model] = time.time() + 2 * 60  # surchargé : on réessaiera dans 2 min
+                COOLDOWN[model_cle] = time.time() + 2 * 60  # surchargé : on réessaiera dans 2 min
             elif "404" in m_ or "not found" in m_ or "decommission" in m_:
-                COOLDOWN[model] = time.time() + 24 * 3600  # modèle retiré
+                COOLDOWN[model_cle] = time.time() + 24 * 3600  # modèle retiré
             errors.append(f"{model} : {str(e)[:120]}")
     raise RuntimeError("Tous les modèles IA ont échoué. " + " | ".join(e[:90] for e in errors))
 
