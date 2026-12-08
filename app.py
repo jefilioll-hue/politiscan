@@ -397,13 +397,21 @@ def _openai_compat(url: str, key: str, model: str, prompt: str, json_mode: bool)
             time.sleep(2 + 2 * essai)  # simple dépassement par seconde : on réessaie vite
             continue
         break
-    if r.status_code in (402, 413, 429):
+    if "subscription" in r.text.lower() or r.status_code in (401, 402):
+        raise AccesError(r.text[:200])
+    if r.status_code in (413, 429):
         raise QuotaError(r.text[:200])
-    r.raise_for_status()
+    if r.status_code >= 400:
+        raise RuntimeError(f"{r.status_code} : {r.text[:150]}")
     return r.json()["choices"][0]["message"]["content"] or ""
 
 
 class QuotaError(Exception):
+    pass
+
+
+class AccesError(Exception):
+    """Clé refusée ou abonnement requis : inutile de réessayer avant longtemps."""
     pass
 
 
@@ -433,16 +441,23 @@ def _gemini(model: str, prompt: str) -> str:
 
 
 def _groq(model: str, prompt: str) -> str:
-    r = httpx.post(
-        "https://api.groq.com/openai/v1/chat/completions",
-        headers={"Authorization": f"Bearer {GROQ_KEY}"},
-        json={"model": model, "temperature": 0.2,
-              "response_format": {"type": "json_object"},
-              "messages": [{"role": "user", "content": prompt}]},
-        timeout=180)
+    corps = {"model": model, "temperature": 0.2,
+             "response_format": {"type": "json_object"},
+             "messages": [{"role": "user", "content": prompt}]}
+    for essai in range(2):
+        r = httpx.post("https://api.groq.com/openai/v1/chat/completions",
+                       headers={"Authorization": f"Bearer {GROQ_KEY}"}, json=corps, timeout=180)
+        # 400 « json_validate_failed » : le modèle a rendu un JSON imparfait et Groq le refuse en bloc.
+        # On redemande sans le mode JSON strict : extract_json sait réparer/découper la réponse.
+        if r.status_code == 400 and essai == 0 and "response_format" in corps:
+            print(f"Groq {model} 400 : {r.text[:200]}", flush=True)
+            corps.pop("response_format")
+            continue
+        break
     if r.status_code in (413, 429):
         raise QuotaError(r.text[:200])
-    r.raise_for_status()
+    if r.status_code >= 400:
+        raise RuntimeError(f"Groq {r.status_code} : {r.text[:150]}")
     return r.json()["choices"][0]["message"]["content"]
 
 
@@ -560,6 +575,10 @@ def _llm_json(prompt: str, jid: str, gros: bool = False) -> dict:
             with LOCK:
                 JOBS.get(jid, {}).setdefault("modeles", []).append(model)
             return data
+        except AccesError as ae:
+            COOLDOWN[model_cle] = time.time() + 6 * 3600
+            QUOTA_INFO[model_cle] = "accès refusé (abonnement ou clé) : " + str(ae)[:120]
+            errors.append(f"{model} : accès refusé par {prov} (abonnement requis ou clé à refaire)")
         except QuotaError as qe:
             # Groq et Mistral : limites par minute ; Gemini et les autres : souvent par jour
             txt = str(qe).lower()
@@ -580,7 +599,9 @@ def _llm_json(prompt: str, jid: str, gros: bool = False) -> dict:
             elif "404" in m_ or "not found" in m_ or "decommission" in m_ or "403 forbidden" in m_:
                 COOLDOWN[model_cle] = time.time() + 24 * 3600  # modèle retiré
             errors.append(f"{model} : {str(e)[:120]}")
-    raise RuntimeError("Tous les modèles IA ont échoué. " + " | ".join(e[:90] for e in errors))
+    en_pause = [f"{pm.split(':', 1)[1]} en pause ({QUOTA_INFO.get(pm, 'quota')[:60]})"
+                for pm in (p_ + ":" + m_ for p_, m_ in chain) if COOLDOWN.get(pm, 0) > time.time() and not any(pm.split(':', 1)[1] in e for e in errors)]
+    raise RuntimeError("Tous les modèles IA ont échoué. " + " | ".join(e[:110] for e in errors + en_pause))
 
 
 def _mots_cle(t: str) -> set:
