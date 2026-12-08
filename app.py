@@ -1003,8 +1003,16 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     paquets = [faits_idx[k:k + 3] for k in range(0, len(faits_idx), 3)]
     echec_ia = set()  # faits que l'IA n'a pas pu analyser (quota, panne)
 
+    limite = {"fin": None}  # heure limite des passes de rattrapage (pour qu'un scan ne dure jamais 15 min)
+
     def juger(paquets, attendre=0):
         for n, paquet in enumerate(paquets):
+            if limite["fin"] is not None:
+                reste = limite["fin"] - time.time()
+                if reste <= 5:
+                    log(jid, f"rattrapage arrêté (temps max atteint) : {len(paquets) - n} paquet(s) non rejugé(s)")
+                    break
+                attendre = max(0, min(attendre, int(reste)))
             for i_ in paquet:
                 _maj_phrase(jid, i_, etat="analyse", detail="Lecture des preuves et notation…")
             try:
@@ -1038,6 +1046,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
 
     juger(paquets)
     set_job(jid, progress=88)
+    limite["fin"] = time.time() + 90  # au plus 1 min 30 de rattrapage en plus
 
     # ---- l'IA a parfois oublié des faits (ex : 1 verdict reçu pour 3) ou conclu « invérifiable » malgré des preuves :
     # on rejuge ces faits un par un (prompt court), sans jamais écraser un verdict déjà valable
@@ -1050,7 +1059,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         anciens = {i: verdicts.get(i) for i in a_rejuger}
         for i in a_rejuger:
             verdicts.pop(i, None)
-        juger([[i] for i in a_rejuger], attendre=150)
+        juger([a_rejuger[k:k + 3] for k in range(0, len(a_rejuger), 3)], attendre=30)
         for i in a_rejuger:
             if invalide(i):
                 if anciens[i]:
@@ -1083,9 +1092,12 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         log(jid, f"2e passe Google : {len(trouves)}/{len(restants)} faits avec de nouvelles preuves")
         if trouves:
             ids = [i for i, _ in trouves]
-            juger([ids[k:k + 3] for k in range(0, len(ids), 3)], attendre=150)
+            juger([ids[k:k + 3] for k in range(0, len(ids), 3)], attendre=30)
     # ---- dernier recours gratuit : « chasse » (3 formulations, 2 moteurs, plus de pages) pour les faits encore sans verdict
     encore = [i for i in faits_idx if invalide(i)][:5]
+    if encore and time.time() > limite["fin"] - 20:
+        log(jid, f"chasse sautée (temps max atteint) : {len(encore)} faits restent sans verdict")
+        encore = []
     if encore:
         set_job(jid, step="Recherche approfondie des faits encore sans verdict", progress=89)
         for i in encore:
@@ -1115,7 +1127,8 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             anc = {i: verdicts.get(i) for i, _ in trouves2}
             for i, _ in trouves2:
                 verdicts.pop(i, None)
-            juger([[i] for i, _ in trouves2], attendre=150)
+            ids2 = [i for i, _ in trouves2]
+            juger([ids2[k:k + 3] for k in range(0, len(ids2), 3)], attendre=30)
             for i, _ in trouves2:
                 if invalide(i):
                     if anc[i]:
