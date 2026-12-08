@@ -330,7 +330,7 @@ COOLDOWN: dict = {}
 #   NVIDIA_API_KEY     : build.nvidia.com, gratuit
 AUTRES_IA = [
     ("mistral", "https://api.mistral.ai/v1/chat/completions", os.environ.get("MISTRAL_API_KEY", "").strip(),
-     [m.strip() for m in os.environ.get("MISTRAL_MODELS", "mistral-medium-latest,mistral-small-latest,mistral-large-latest").split(",") if m.strip()], True),
+     [m.strip() for m in os.environ.get("MISTRAL_MODELS", "mistral-medium-latest,mistral-small-latest").split(",") if m.strip()], True),
     ("openrouter", "https://openrouter.ai/api/v1/chat/completions", os.environ.get("OPENROUTER_API_KEY", "").strip(),
      [m.strip() for m in os.environ.get("OPENROUTER_MODELS", "openai/gpt-oss-120b:free,meta-llama/llama-3.3-70b-instruct:free").split(",") if m.strip()], False),
     ("nvidia", "https://integrate.api.nvidia.com/v1/chat/completions", os.environ.get("NVIDIA_API_KEY", "").strip(),
@@ -338,11 +338,28 @@ AUTRES_IA = [
 ]
 
 
+MISTRAL_LOCK = threading.Lock()
+MISTRAL_DERNIER = [0.0]
+
+
 def _openai_compat(url: str, key: str, model: str, prompt: str, json_mode: bool) -> str:
     corps = {"model": model, "temperature": 0.2, "messages": [{"role": "user", "content": prompt}]}
     if json_mode:
         corps["response_format"] = {"type": "json_object"}
-    r = httpx.post(url, headers={"Authorization": f"Bearer {key}"}, json=corps, timeout=90)
+    for essai in range(3):
+        if "mistral.ai" in url:
+            # offre gratuite Mistral : environ 1 requête par seconde ; nos appels partent en parallèle,
+            # donc on les espace au lieu de se faire refuser (c'était la cause des « quota atteint »)
+            with MISTRAL_LOCK:
+                attente = MISTRAL_DERNIER[0] + 1.3 - time.time()
+                if attente > 0:
+                    time.sleep(attente)
+                MISTRAL_DERNIER[0] = time.time()
+        r = httpx.post(url, headers={"Authorization": f"Bearer {key}"}, json=corps, timeout=90)
+        if r.status_code == 429 and "mistral.ai" in url and essai < 2:
+            time.sleep(2 + 2 * essai)  # simple dépassement par seconde : on réessaie vite
+            continue
+        break
     if r.status_code in (402, 413, 429):
         raise QuotaError(r.text[:200])
     r.raise_for_status()
@@ -505,7 +522,7 @@ def _llm_json(prompt: str, jid: str) -> dict:
             return data
         except QuotaError:
             # Groq et Mistral : limites par minute ; Gemini et les autres : souvent par jour
-            COOLDOWN[model_cle] = time.time() + {"groq": 60, "mistral": 20}.get(prov, 15 * 60)
+            COOLDOWN[model_cle] = time.time() + {"groq": 60, "mistral": 8}.get(prov, 15 * 60)
             errors.append(f"{model} : quota atteint")
         except Exception as e:
             m_ = str(e).lower()
@@ -513,10 +530,50 @@ def _llm_json(prompt: str, jid: str) -> dict:
                 COOLDOWN[model_cle] = time.time() + 10 * 60  # modèle trop lent en ce moment : on passe au suivant
             elif "503" in m_ or "unavailable" in m_ or "overloaded" in m_:
                 COOLDOWN[model_cle] = time.time() + 2 * 60  # surchargé : on réessaiera dans 2 min
-            elif "404" in m_ or "not found" in m_ or "decommission" in m_:
+            elif "404" in m_ or "not found" in m_ or "decommission" in m_ or "403 forbidden" in m_:
                 COOLDOWN[model_cle] = time.time() + 24 * 3600  # modèle retiré
             errors.append(f"{model} : {str(e)[:120]}")
     raise RuntimeError("Tous les modèles IA ont échoué. " + " | ".join(e[:90] for e in errors))
+
+
+def _mots_cle(t: str) -> set:
+    t = unicodedata.normalize("NFKD", str(t or "").lower())
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return {m for m in re.findall(r"[a-z0-9]+", t) if len(m) > 2 or m.isdigit()}
+
+
+def associer_verdicts(recus: list, paquet: list, phrases: list) -> dict:
+    """Rattache chaque verdict de l'IA à SON affirmation. Avant, une réponse mal numérotée (5 verdicts pour 3 faits)
+    décalait les explications d'une affirmation sur sa voisine (ex. le Portugal jugé « Faux » avec un texte sur
+    l'exil fiscal). Ordre de confiance : citation recopiée, puis numéro exact, puis position si les comptes tombent juste."""
+    out, libres = {}, list(paquet)
+    cites = {i: _mots_cle(phrases[i].get("citation", "")) for i in paquet}
+    restes = []
+    for pos, x in enumerate(recus):
+        c = _mots_cle(x.get("citation", ""))
+        meilleur, score_ = None, 0.0
+        if len(c) >= 2:
+            for i in libres:
+                if cites[i]:
+                    sc = len(c & cites[i]) / len(c)
+                    if sc > score_:
+                        meilleur, score_ = i, sc
+        if meilleur is not None and score_ >= 0.6:
+            out[meilleur] = x
+            libres.remove(meilleur)
+        elif c and len(c) >= 2:
+            continue  # citation d'une autre affirmation (hors paquet) : réponse ignorée, jamais rattachée au hasard
+        else:
+            restes.append((pos, x))
+    for pos, x in restes:
+        i = as_int(x.get("index"))
+        if i in libres:
+            out[i] = x
+            libres.remove(i)
+        elif len(recus) == len(paquet) and pos < len(paquet) and paquet[pos] in libres:
+            out[paquet[pos]] = x
+            libres.remove(paquet[pos])
+    return out
 
 
 def _ocr_images(images: list, jid: str = "", limite_s: float = 330.0) -> list:
@@ -861,8 +918,14 @@ Règles :
 - "correction" : si le fait n'est pas exact, la vérité en 12 mots maximum, simple et directe
   (ex : « Il a voté pour, pas contre », « Le chômage est à 7,4 %, pas 10 % »). Vide si le fait est exact ou invérifiable.
 
+- UN verdict par affirmation listée, ni plus ni moins, dans le même ordre. "index" = le numéro entre crochets de
+  l'affirmation ; "citation" = ses 6 premiers mots recopiés tels quels. Chaque explication et chaque preuve doivent
+  parler de CETTE affirmation : si la preuve porte sur un autre sujet (une autre affirmation de la liste), elle ne
+  compte pas pour celle-ci.
+- Faux (note 0) seulement si ta preuve, recopiée d'une source, contredit clairement l'affirmation. Sans une telle
+  preuve, mets Invérifiable : on n'accuse jamais quelqu'un d'erreur sans le montrer.
 Réponds uniquement en JSON :
-{{"faits": [{{"index": 0, "verdict": "...", "note": 7, "explication": ["1 à 3 phrases claires"], "correction": "", "pourquoi": "", "portee": "", "portee_ok": null, "portee_court": "",
+{{"faits": [{{"index": 0, "citation": "six premiers mots de l'affirmation", "verdict": "...", "note": 7, "explication": ["1 à 3 phrases claires"], "correction": "", "pourquoi": "", "portee": "", "portee_ok": null, "portee_court": "",
   "preuve": "extrait recopié mot pour mot", "source": "O2", "autres_sources": ["W3"]}}]}}"""
 
 PROMPT_CONTEXTE = """Tu analyses une vidéo politique française pour une application neutre.
@@ -1223,13 +1286,12 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                                                  transcript=transcript[:2500],
                                                  items="\n\n".join(lignes[i] for i in paquet)), jid, attendre=attendre)
                 recus = dicts(v.get("faits"))
-                for pos, x in enumerate(recus):
-                    i = as_int(x.get("index"))
-                    if i not in paquet:
-                        # l'IA a renuméroté (0, 1, 2…) : on retrouve l'affirmation par sa position
-                        i = paquet[i] if isinstance(i, int) and 0 <= i < len(paquet) else (
-                            paquet[pos] if pos < len(paquet) else None)
-                    if i is not None:
+                attribues = associer_verdicts(recus, paquet, phrases)
+                if len(recus) != len(paquet):
+                    log(jid, f"paquet {n + 1} : {len(recus)} réponses pour {len(paquet)} faits, "
+                             f"{len(attribues)} rattachées avec certitude")
+                for i, x in attribues.items():
+                    if True:
                         verdicts[i] = x
                         echec_ia.discard(i)
                         vb = str(x.get("verdict") or "")
@@ -1390,6 +1452,13 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         ok = bool(preuve) and sources.preuve_trouvee(preuve, [texte_src] + [pv["texte"] for pv in preuves_par.get(i, [])])
         verdict = str(x.get("verdict") or "")
         note = as_int(x.get("note"))
+        if not ok and verdict.lower().startswith("faux"):
+            # « Faux » sans extrait de source qui le montre : on n'accuse pas sans preuve
+            r_ = raison_inverif(i, x)
+            p.update(note=None, verdict="Invérifiable", explication=[r_["texte"]], raison_inverifiable=r_,
+                     sources=src([code] + strs(x.get("autres_sources"))))
+            log(jid, f"fait {i} : « Faux » sans preuve recopiée, ramené à Invérifiable")
+            continue
         if not ok and not verdict.lower().startswith("invérifiable"):
             # verdict sans preuve recopiée d'une source : on ne le présente pas comme établi
             p["sans_preuve"] = True

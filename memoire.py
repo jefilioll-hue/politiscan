@@ -313,7 +313,17 @@ def cle_video(lien: str) -> str:
     return lien.split("?")[0].rstrip("/")
 
 
-VERSION_ANALYSE = 1796649600  # les fiches faites avant les dernières corrections ne sont pas réutilisées
+VERSION_ANALYSE = 1796726700  # les fiches faites avant les dernières corrections ne sont pas réutilisées
+
+
+def scan_fiable(res) -> bool:
+    """Une fiche n'est reprise que si l'IA a pu tout analyser (sinon on refait, au lieu de recopier un scan raté)."""
+    if not isinstance(res, dict):
+        return False
+    ph = res.get("phrases") or []
+    if not any(p.get("type") == "fait" for p in ph):
+        return False
+    return not any((p.get("raison_inverifiable") or {}).get("code") == "non_analyse" for p in ph)
 
 
 def scan_recent(lien: str, jours: int = 7):
@@ -325,7 +335,7 @@ def scan_recent(lien: str, jours: int = 7):
     rows = _exec("SELECT id, lien, nb_faits FROM scans WHERE cree > ? AND lien LIKE ? ORDER BY cree DESC LIMIT 10",
                  (max(time.time() - jours * 86400, VERSION_ANALYSE), f"%{cle_}%"), fetch=True) or []
     for r in rows:
-        if cle_video(r[1]) == cle_ and (r[2] or 0) > 0:
+        if cle_video(r[1]) == cle_ and (r[2] or 0) > 0 and scan_fiable(scan(r[0])):
             return r[0]
     return None
 
@@ -361,7 +371,7 @@ def video_similaire(texte: str, sauf: str = "", jours: int = 30):
         j = len(m1 & m2) / len(m1 | m2)
         if j > score_:
             meilleur, score_ = c, j
-    return meilleur if score_ >= 0.8 else None
+    return meilleur if score_ >= 0.7 else None  # 0,7 : une republication coupée au début reste reconnue
 
 
 def personnalites(limite: int = 30) -> list:
