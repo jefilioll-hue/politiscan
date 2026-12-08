@@ -343,6 +343,27 @@ def transcription(lien: str, texte: str | None = None):
           "texte = excluded.texte, cree = excluded.cree", (cle_, texte, time.time()))
 
 
+def video_similaire(texte: str, sauf: str = "", jours: int = 30):
+    """Même vidéo republiée par un autre compte (autre lien, même contenu) : on compare les transcriptions."""
+    m1 = mots(texte)
+    if len(m1) < 20:
+        return None
+    _exec("CREATE TABLE IF NOT EXISTS transcriptions (cle TEXT PRIMARY KEY, texte TEXT, cree DOUBLE PRECISION)")
+    rows = _exec("SELECT cle, texte FROM transcriptions WHERE cree > ? ORDER BY cree DESC LIMIT 500",
+                 (time.time() - jours * 86400,), fetch=True) or []
+    meilleur, score_ = None, 0.0
+    for c, t in rows:
+        if c == sauf or not t:
+            continue
+        m2 = mots(t)
+        if not m2:
+            continue
+        j = len(m1 & m2) / len(m1 | m2)
+        if j > score_:
+            meilleur, score_ = c, j
+    return meilleur if score_ >= 0.8 else None
+
+
 def personnalites(limite: int = 30) -> list:
     """Bilan par personnalité : faits vérifiés, note moyenne, part de faux."""
     rows = _exec("SELECT personne, MAX(nom), COUNT(*), AVG(note), "

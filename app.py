@@ -901,6 +901,16 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                           ensure_ascii=False)[:1500]
 
     log(jid, f"chrono : transcription prête à {int(time.time() - t_scan)} s")
+    # même vidéo déjà scannée sous un autre lien (republiée par un autre compte) : on reprend le dernier résultat
+    if not JOBS.get(jid, {}).get("refaire"):
+        try:
+            autre = memoire.video_similaire(transcript, memoire.cle_video(lien))
+            sid = memoire.scan_recent(autre, jours=30) if autre else None
+            if sid and memoire.scan(sid):
+                log(jid, f"même vidéo déjà scannée ({autre}) : reprise du scan {sid}")
+                return {"__reprise__": sid}
+        except Exception as e:
+            log(jid, "recherche de vidéo identique : " + str(e)[:150])
     set_job(jid, step="Repérage des affirmations", progress=30)
     partiel(jid, transcription=transcript[:600])
     base = llm_json(PROMPT_EXTRACT.format(today=time.strftime("%d/%m/%Y"), meta=meta_txt, transcript=transcript[:12000]), jid)
@@ -1549,6 +1559,11 @@ def run_job(jid: str, url: str | None = None, upload_path: Path | None = None, m
         except Exception as e:
             log(jid, "miniature : " + str(e)[:150])
         data = analyse(video, meta, jid)
+        if data.get("__reprise__"):
+            ancien = memoire.scan(data["__reprise__"]) or {}
+            ancien["reprise_de"] = data["__reprise__"]
+            set_job(jid, status="done", step="Déjà scannée : dernier résultat repris", result=ancien, progress=100)
+            return
         data["meta"] = meta
         if data.get("politique") is False:
             set_job(jid, status="done", step="Terminé", result=data)
@@ -1634,6 +1649,7 @@ def start_url(url: str, refaire: bool = False) -> str:
         except Exception as e:
             print("scan_recent :", e, flush=True)
     jid = new_job(url)
+    set_job(jid, refaire=refaire)
     threading.Thread(target=run_job, args=(jid,), kwargs={"url": url}, daemon=True).start()
     return jid
 
