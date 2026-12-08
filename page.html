@@ -218,7 +218,27 @@ label{font-weight:600;display:block;margin-bottom:6px}
 pre{white-space:pre-wrap;font:16px/1.6 var(--body);margin:0}
 .kv{display:grid;grid-template-columns:110px 1fr;gap:6px 12px;font-size:16px}
 .kv dt{color:var(--mute)}.kv dd{margin:0}
-.tools{display:grid;grid-template-columns:1fr 1fr;gap:10px;position:sticky;bottom:12px}
+.tools{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.topbar{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;padding:10px 14px;margin:0 -16px;background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);font-size:15px}
+.topbar b{font:800 18px var(--display);font-variant-numeric:tabular-nums}.topbar .who{margin-left:auto;color:var(--mute);font-size:14px;text-align:right}
+.barre{position:fixed;left:0;right:0;bottom:0;z-index:6;padding:10px 16px calc(10px + env(safe-area-inset-bottom));background:color-mix(in srgb,var(--bg) 94%,transparent);backdrop-filter:blur(8px);border-top:1px solid var(--line)}
+.barre>div{max-width:640px;margin:0 auto;display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.barre a,.barre button{display:grid;place-items:center;text-align:center;text-decoration:none;font:600 16px var(--body);border-radius:14px;padding:13px 10px}
+.barre a{background:var(--soft);color:var(--ink)}
+.enbref{background:var(--soft);border-radius:14px;padding:12px 14px;margin-top:8px}
+.enbref ul{margin:6px 0 0;padding-left:18px;display:grid;gap:6px;font-size:15px}
+.genre{font-size:12px;font-weight:700;color:var(--mute);display:flex;gap:6px;align-items:center}
+.duel2{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0}
+.duel2>div{border:1px solid var(--line);border-radius:14px;padding:10px;display:grid;gap:6px;align-content:start;font-size:15px}
+.duel2 .qui{font-weight:700}.duel2 .pill{justify-self:start}.duel2 .cit{font-style:italic;color:var(--mute)}
+.sanspos{font-size:14px;color:var(--mute);border-top:1px solid var(--line);padding-top:10px}
+.bulle{position:relative;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px 16px;font:600 18px/1.4 var(--display)}
+.repbox{background:color-mix(in srgb,var(--vert) 10%,var(--card));border-radius:18px;padding:14px;display:grid;gap:10px}
+.procs{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.procs>div{border:1px solid var(--line);border-radius:14px;padding:12px;display:grid;gap:4px;align-content:start}
+.procs b{font-size:15px}.procs span{font-size:13px;color:var(--mute);font-style:italic}
+.sert{border-left:4px solid var(--accent);padding:8px 12px;background:var(--soft);border-radius:8px}
+#fiche{padding-bottom:70px}
 </style>
 <section id="fiche" class="stack" hidden></section>
 
@@ -464,6 +484,22 @@ function anneau(v){
   return`<div class="ring"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="${r}" fill="none" stroke="var(--line)" stroke-width="10"/>
     <circle cx="60" cy="60" r="${r}" fill="none" stroke="${col}" stroke-width="10" stroke-linecap="round" stroke-dasharray="${(c*part).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 60 60)"/></svg>
     <div class="ringv" style="color:${col}">${v==null?"–":esc(String(v).replace(".",","))}<small>/10</small></div></div>`}
+function plateforme(u){u=String(u||"");return /instagram/.test(u)?"Instagram":/tiktok/.test(u)?"TikTok":/youtu/.test(u)?"YouTube":/facebook|fb\.watch/.test(u)?"Facebook":/twitter|x\.com/.test(u)?"X (Twitter)":""}
+function barres(ph){
+  const notees=ph.filter(p=>p.type==="fait"&&p.note!=null),autres=ph.length-notees.length;
+  if(!notees.length)return"";
+  return`<div class="bars" aria-label="Note de chaque phrase">${notees.map(p=>`<span title="${esc(p.titre_court||"")} : ${p.note}/10" style="height:${Math.max(8,p.note*6)}px;background:${COL[noteCol(p.note)]}"></span>`).join("")}${Array.from({length:Math.min(autres,10)},()=>`<span class="off"></span>`).join("")}</div>`}
+function enBref(faits){
+  const no=faits.filter(p=>p.note!=null),ok=no.filter(p=>p.note>=7&&p.portee_ok!==false),nu=no.filter(p=>p.note>=5&&p.note<7),fx=no.filter(p=>p.note<5),iv=faits.filter(p=>p.note==null);
+  const noms=a=>a.slice(0,4).map(p=>esc(court(p.titre_court||p.citation,40))).join(", ")+(a.length>4?"…":"");
+  const pts=[];
+  if(ok.length)pts.push(`${ok.length} chiffre${ok.length>1?"s":""} confirmé${ok.length>1?"s":""} par les sources : ${noms(ok)}.`);
+  const nuP=no.filter(p=>p.portee_ok===false&&p.note>=7);
+  if(nu.length||nuP.length)pts.push(`À nuancer : ${noms([...nu,...nuP])}${nuP.length?" (exact, mais ne prouve pas tout ce qu'on lui fait dire)":""}.`);
+  if(fx.length)pts.push(`Faux ou trompeur : ${fx.slice(0,3).map(p=>esc(court(p.titre_court,40))+(p.correction?" → "+esc(court(p.correction,60)):"")).join(" ; ")}.`);
+  if(iv.length)pts.push(`${iv.length} affirmation${iv.length>1?"s":""} sans source assez précise pour trancher : ${noms(iv)}.`);
+  if(!pts.length)return"";
+  return`<div class="enbref"><b>En bref, ${pts.length} point${pts.length>1?"s":""}</b><ul>${pts.map(x=>`<li>${x}</li>`).join("")}</ul></div>`}
 function render(d,id){
   show("fiche");
   const F=$("#fiche");
@@ -471,12 +507,13 @@ function render(d,id){
   const S=d.score||{},m=d.meta||{},ph=d.phrases||[];
   const faits=ph.filter(p=>p.type==="fait"),ops=d.opinions||[];
 
-  let html=`<div class="card stack">
+  let html=`<div class="topbar"><b>${S.valeur==null?"–":esc(String(S.valeur).replace(".",","))}</b><span class="pill c-${esc(S.couleur)}" style="font-size:13px;padding:3px 10px">${esc(S.label||"")}</span><span class="who">${esc(d.orateur||"Voix non identifiée")}</span></div><div class="card stack">
     ${m.miniature&&/^data:image\/jpeg;base64,/.test(m.miniature)?`<a class="mini" ${safeUrl(m.lien)?`href="${esc(m.lien)}" target="_blank" rel="noopener"`:""}><img src="${m.miniature}" alt="Image de la vidéo"><span>▶</span></a>`:""}
     <div class="small mute">${esc(d.orateur||"Voix non identifiée")}${m.compte?" · publiée par @"+esc(m.compte):""}${m.date?" · "+esc(m.date.replace(/(\d{4})(\d{2})(\d{2})/,"$3/$2/$1")):""}</div>
     <div class="quote">« ${esc(d.titre)} »</div>
     ${d.orientation?`<div class="small">${bd((d.orientation.bord||"").toLowerCase().includes("gauche")?"gauche":(d.orientation.bord||"").toLowerCase().includes("droite")?"droite":(d.orientation.bord||"").toLowerCase().includes("centre")?"centre":"neutre")} <span class="mute">${esc(d.orientation.raison||"")} (estimation IA)</span></div>`:""}
     <div class="scorebox">${anneau(S.valeur)}<div class="stack" style="gap:6px;align-items:flex-start"><span class="pill c-${esc(S.couleur)}">${esc(S.label)}</span><span class="small mute">${S.nb_notees} fait${S.nb_notees>1?"s":""} noté${S.nb_notees>1?"s":""} sur ${S.nb_phrases} phrases</span></div></div>
+    ${barres(ph)}
     ${S.insuffisant?`<div class="small" style="color:var(--orange)">Note calculée sur seulement ${S.nb_notees} fait${S.nb_notees>1?"s":""} vérifié${S.nb_notees>1?"s":""} sur ${S.nb_faits} : pas assez de preuves pour juger la vidéo dans son ensemble.</div>`:""}
   </div>`;
   {const no=faits.filter(p=>p.note!=null),fx=no.filter(p=>p.note<=4).length,nu=no.filter(p=>p.note>4&&p.note<=6).length,vr=no.filter(p=>p.note>=7).length,iv=faits.length-no.length;
@@ -502,26 +539,38 @@ function render(d,id){
       <label>Lien de ta source<input name="source" type="url" placeholder="https://…"></label>
       <label>Pourquoi<input name="commentaire" type="text" placeholder="Ex. : il a voté contre le 16 septembre"></label>
       <button type="submit">Enregistrer la correction</button>
-    </form></div></details>`).join("")||`<p class="mute">Aucun fait vérifiable.</p>`,true);
+    </form></div></details>`).join("")+enBref(faits)||`<p class="mute">Aucun fait vérifiable.</p>`,true);
 
-  html+=sec("“","#7a3fd1","Opinions",`${ops.length} idées, en débat`,ops.map(o=>`
-    <details class="item"><summary><span class="n c-gris">?</span><div><div class="t">« ${esc(o.idee)} »</div><div class="v mute">${esc(o.statut||"Débat ouvert")}</div></div></summary>
-    <div class="more"><div><b>Question aux experts</b><br>${esc(o.question)}</div>
+  html+=sec("“","#7a3fd1","Opinions",`${ops.length} idée${ops.length>1?"s":""}, en débat`,ops.map(o=>`
+    <details class="item"><summary><span class="n c-gris">⚖</span><div><div class="t">${esc(o.titre||court(o.idee,70))}</div><div class="genre">${o.genre?esc(o.genre)+" · ":""}${esc((o.statut||"Débat ouvert").toLowerCase())}</div></div></summary>
+    <div class="more"><div class="cite">« ${esc(o.idee)} »</div>${o.question?`<div><b>Question aux experts</b><br>${esc(o.question)}</div>`:""}
     ${(o.pour||[]).length?`<div><b>Arguments pour</b><ul>${o.pour.map(x=>`<li>${esc(x)}</li>`).join("")}</ul></div>`:""}
     ${(o.contre||[]).length?`<div><b>Arguments contre</b><ul>${o.contre.map(x=>`<li>${esc(x)}</li>`).join("")}</ul></div>`:""}
     ${!(o.pour||[]).length&&!(o.contre||[]).length?`<div class="mute small">Aucun argument sourcé trouvé, ni pour ni contre.</div>`:""}${srcList(o.sources)}</div></details>`).join("")||`<p class="mute">Aucune opinion relevée.</p>`);
 
-  const ac=d.autres_camps||[];
-  if(ac.length)html+=sec("◎","var(--rouge)","Ce qu'en pensent les autres",`${ac.reduce((n,q)=>n+(q.positions||[]).length,0)} prises de position`,ac.map(q=>`
-    <h3 style="font-size:18px;margin:6px 0">« ${esc(q.question)} »</h3>`+(q.positions||[]).map(p=>`
-    <div class="pos"><div class="row"><b>${esc(p.qui)}</b>${posPill(p.position)}</div><div class="small mute">${esc(p.parti)}</div><div>${esc(p.resume)}</div>${srcList(p.source?[p.source]:[])}</div>`).join("")).join(""));
-
-  const c27=d.candidats_2027||[];
-  if(c27.length){const np=c27.filter(c=>/^pour/i.test(c.position)).length,nc=c27.filter(c=>/^contre/i.test(c.position)).length;
-    html+=sec("27","#4b5563","Les candidats 2027",`${np} pour · ${nc} contre`,c27.map(c=>`<div class="pos"><div class="row"><b>${esc(c.nom)}</b>${posPill(c.position)}</div><div class="small mute">${esc(c.parti)}</div><div>${esc(c.resume)}</div></div>`).join(""))}
-
-  html+=sec("≡","var(--vert)","Ce qui est dit","Transcription",`<pre>${esc(d.transcription)}</pre>`);
+  const ac=d.autres_camps||[],c27=d.candidats_2027||[],sp=d.candidats_sans_position||[];
+  const posTxt=p=>({pour:"Pour",contre:"Contre"})[(p||"").toLowerCase()]||"Nuancé";
+  if(ac.length){const q=ac[0],pos=q.positions||[];
+    const carte=(qui,sous,pp,cit,s0)=>`<div><div class="qui">${esc(qui)}</div>${sous?`<div class="small mute">${esc(sous)}</div>`:""}${posPill(posTxt(pp))}${cit?`<div class="cit">« ${esc(cit)} »</div>`:""}${s0?srcList([s0]):""}</div>`;
+    html+=sec("◎","var(--rouge)","Ce qu'en pensent les autres",`${pos.length} prise${pos.length>1?"s":""} de position sourcée${pos.length>1?"s":""}`,
+      `<h3 style="font-size:19px;margin:4px 0">« ${esc(q.question)} »</h3>
+      <div class="duel2">${carte("Cette vidéo",d.orateur||"Voix non identifiée",q.position_video,"","")}${pos[0]?carte(pos[0].qui,pos[0].parti,pos[0].position,pos[0].citation,pos[0].source):`<div class="small mute">Aucune autre prise de position publique trouvée sur cette question.</div>`}</div>`+
+      pos.slice(1).map(p=>`<div class="pos"><div class="row"><b>${esc(p.qui)}</b>${posPill(posTxt(p.position))}</div><div class="small mute">${esc(p.parti)}</div><div class="cite">« ${esc(p.citation)} »</div>${srcList(p.source?[p.source]:[])}</div>`).join("")+
+      `<p class="small mute" style="margin:6px 0 0">Seules les positions citées mot pour mot par une source sont affichées.</p>`)}
+  if(c27.length||sp.length){const np=c27.filter(c=>/^pour/i.test(c.position)).length,nc=c27.filter(c=>/^contre/i.test(c.position)).length;
+    html+=sec("27","#4b5563","Les candidats 2027",c27.length?`${np} pour · ${nc} contre`:"Aucune position trouvée",
+      c27.map(c=>`<div class="pos"><div class="row"><b>${esc(c.nom)}</b>${posPill(posTxt(c.position))}</div>${c.parti?`<div class="small mute">${esc(c.parti)}</div>`:""}<div class="cite">« ${esc(c.resume)} »</div>${srcList(c.source?[c.source]:[])}</div>`).join("")+
+      (sp.length?`<div class="sanspos">◌ <b>Pas de prise de position publique trouvée (${sp.length}) :</b> ${sp.map(esc).join(", ")}.</div>`:"")+
+      `<p class="small mute" style="margin:6px 0 0">Candidats déclarés ou pressentis (liste data.gouv.fr). Une position n'apparaît que si une source rapporte ses propres mots ; sinon on n'en devine aucune.</p>`)}
+  if(d.reponse&&d.reponse.texte){const r=d.reponse;
+    html+=sec("↩","var(--vert)","Ce qu'on peut répondre","L'objection la plus solide",
+      `<div class="repbox"><div class="bulle">${esc(/^«/.test(r.texte)?r.texte:"« "+r.texte+" »")}</div>${r.appui?`<div class="small"><b>Pourquoi ça tient :</b> ${esc(r.appui)}</div>`:""}${r.source?srcList([r.source]):""}</div><p class="small mute" style="margin:4px 0 0">Ce n'est pas l'avis de PolitiScan : c'est la réponse la plus sérieuse qu'on peut opposer à la vidéo.</p>`)}
+  if((d.procedes||[]).length)html+=sec("✦","#b0359a","Les procédés",`${d.procedes.length} procédé${d.procedes.length>1?"s":""} de communication`,
+    `<div class="procs">${d.procedes.map(x=>`<div><b>${esc(x.nom)}</b>${x.exemple?`<span>« ${esc(court(x.exemple,110))} »</span>`:""}</div>`).join("")}</div>`);
+  if(d.a_qui_sert)html+=sec("◉","#0f8a6a","À qui sert la vidéo","Ce qu'elle défend",`<div class="sert">${esc(d.a_qui_sert)}</div>`);
+  html+=sec("≡","var(--vert)","Ce qui est dit","Transcription",`<pre><b>${esc(d.orateur||"Voix non identifiée")} :</b> ${esc(d.transcription)}</pre>`);
   html+=sec("▶","#7a3fd1","La vidéo","Informations",`<dl class="kv">
+    ${plateforme(m.lien)?`<dt>Plateforme</dt><dd>${plateforme(m.lien)}</dd>`:""}
     ${m.date?`<dt>Publiée le</dt><dd>${esc(m.date.replace(/(\d{4})(\d{2})(\d{2})/,"$3/$2/$1"))}</dd>`:""}
     ${m.vues!=null?`<dt>Vues</dt><dd>${esc(Number(m.vues).toLocaleString("fr-FR"))}</dd>`:""}
     <dt>Format</dt><dd>${esc(d.format)}</dd><dt>Voix</dt><dd>${esc(d.orateur||"Voix non identifiée")}</dd>
@@ -537,11 +586,11 @@ function render(d,id){
     ${d.memoire?`<div class="item">Mémoire : ${d.memoire.retrouves||0} fait(s) retrouvé(s) déjà vérifiés, ${d.memoire.ajoutes||0} ajouté(s) à la mémoire. <a href="/memoire?code=${encodeURIComponent(store.get("code")||new URLSearchParams(location.search).get("code")||"")}">Voir la mémoire</a></div>`:""}
     ${(d.sources_web||[]).length?`<div class="item"><b>${d.sources_web.length} sources web consultées</b>${srcList(d.sources_web)}</div>`:""}`);
   const rep=reponse(d,faits);
-  if(rep)html+=`<div class="card stack">
+  if(rep)html+=`<div class="card stack"><h3 style="margin:0">Ta réponse prête à copier</h3><p class="small mute" style="margin:0">Les erreurs et nuances de la vidéo, avec leurs sources, à coller en commentaire.</p>
     <textarea id="reptxt" rows="9" style="width:100%;font:15px/1.5 var(--body);padding:12px;border-radius:14px;border:1px solid var(--line);background:var(--bg);color:var(--ink)">${esc(rep)}</textarea>
     <button id="repcopy">Copier le texte</button></div>`;
-  html+=`<button class="ghost" id="img" style="width:100%">Partager en image</button>`;
   html+=`<div class="tools"><button class="ghost" id="copy">Copier le résumé</button><a class="btn" href="/" style="text-align:center;text-decoration:none">Nouveau scan</a></div>`;
+  html+=`<div class="barre"><div>${safeUrl(m.lien)?`<a href="${esc(m.lien)}" target="_blank" rel="noopener">▶ Voir la vidéo</a>`:`<a href="/">Nouveau scan</a>`}<button id="img">Faire une story</button></div></div>`;
   if(safeUrl(m.lien))html+=`<p class="small mute" style="text-align:center">Une vidéo déjà analysée rouvre cette fiche sans refaire de calcul. <a href="/scan?refaire=1&code=${encodeURIComponent(code()||new URLSearchParams(location.search).get("code")||"")}&url=${encodeURIComponent(m.lien)}">Refaire l'analyse</a></p>`;
   F.innerHTML=html;
   $("#img").onclick=()=>partagerImage(d,faits,$("#img"));

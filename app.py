@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 import httpx
@@ -700,6 +701,41 @@ def search_wiki(query: str, n: int) -> list:
             for x in r.json().get("query", {}).get("search", [])]
 
 
+# ---------------------------------------------------------------- candidats 2027 (liste sourcée data.gouv.fr)
+CANDIDATS_SECOURS = ["Jean-Luc Mélenchon", "Marine Le Pen", "Jordan Bardella", "Bruno Retailleau", "Édouard Philippe",
+                     "Gabriel Attal", "Raphaël Glucksmann", "Marine Tondelier", "Fabien Roussel", "François Ruffin",
+                     "Éric Zemmour", "Nicolas Dupont-Aignan", "Nathalie Arthaud", "Natacha Polony", "Clémentine Autain"]
+_CANDIDATS = {"liste": None, "quand": 0.0}
+CANDIDATS_URL = "https://www.data.gouv.fr/api/1/datasets/r/06237c53-76bd-4224-9805-418e125f0493"
+
+
+def candidats_2027() -> list:
+    """Candidats déclarés, en primaire ou pressentis, d'après le jeu de données « statuts sourcés » de data.gouv.fr
+    (mis à jour régulièrement) ; liste de secours si le fichier est indisponible."""
+    if _CANDIDATS["liste"] is not None and time.time() - _CANDIDATS["quand"] < 24 * 3600:
+        return _CANDIDATS["liste"]
+    liste = []
+    try:
+        data = httpx.get(CANDIDATS_URL, timeout=15, follow_redirects=True).json()
+        lignes = data if isinstance(data, list) else next((v for v in data.values() if isinstance(v, list)), [])
+        for x in lignes:
+            if not isinstance(x, dict):
+                continue
+            nom = next((str(x[k]) for k in x if k.lower() in ("nom", "name", "personnalite", "personnalité",
+                                                               "candidat", "nom_complet")), "")
+            statut = " ".join(str(x[k]) for k in x if "statut" in k.lower() or "status" in k.lower()).lower()
+            if nom and not any(m in statut for m in ("renonc", "empêch", "empech", "retir")):
+                liste.append(nom.strip())
+    except Exception as e:
+        print("candidats 2027 indisponibles :", str(e)[:120], flush=True)
+    liste = list(dict.fromkeys(liste)) or CANDIDATS_SECOURS
+    # les plus cités d'abord (recherches de positions limitées aux 8 premiers)
+    prio = [n for n in CANDIDATS_SECOURS if n in liste]
+    liste = prio + [n for n in liste if n not in prio]
+    _CANDIDATS.update(liste=liste, quand=time.time())
+    return liste
+
+
 def web_search(query: str, n: int = 4) -> list:
     out, seen = [], set()
     for name, fn in (("gnews", search_gnews), ("bing", lambda q, n: sources.recherche(q, n)), ("wiki", search_wiki)):
@@ -723,9 +759,13 @@ Infos de publication : {meta}
 Transcription :
 \"\"\"{transcript}\"\"\"
 
-Découpe le propos en 5 à 12 phrases-clés et classe chacune :
+Parcours la transcription EN ENTIER, du début à la fin (les vidéos-listes « numéro 1, numéro 2… » ont des
+arguments jusqu'à la dernière phrase), et relève TOUTES les phrases-clés, en général 10 à 20 pour une vidéo
+argumentée. Un chiffre ou un fait distinct = une phrase : « l'Allemagne a créé son salaire minimum en 2015 » et
+« un institut annonçait 900 000 emplois menacés » sont DEUX faits. Garde la citation complète, avec le chiffre.
+Classe chacune :
 - "fait" : affirmation vérifiable (chiffre, date, événement, citation, loi…)
-- "opinion" : jugement, prédiction ou valeur
+- "opinion" : jugement, prédiction, lien de cause discutable, proposition ou valeur
 - "hors_note" : liaison, appel à s'abonner…
 RÈGLES DE CLASSEMENT (importantes) :
 - Une phrase qui mélange fait et jugement doit être DÉCOUPÉE en phrases séparées : la partie vérifiable en
@@ -749,6 +789,7 @@ Réponds uniquement en JSON :
 {{"politique": true, "titre": "phrase la plus marquante, 8 à 20 mots", "orateur": "nom ou 'Voix non identifiée'",
 "format": "ex : Analyse face caméra sur les sondages", "resume": "3 phrases",
 "phrases": [{{"citation": "...", "titre_court": "5 à 8 mots", "type": "fait|opinion|hors_note", "requete": "...",
+  "genre": "pour une opinion seulement : Prévision|Lien de cause|Jugement|Proposition|Valeur",
   "personnes": ["Nom Prénom des personnalités ou partis dont parle la phrase, ex : Jordan Bardella, RN"],
   "vise": "si la phrase sert d'argument pour contredire ou appuyer une thèse précise, cette thèse en une phrase avec son auteur (ex : « Jordan Bardella : la quasi-totalité des violences de rue sont liées à l'immigration ») ; sinon vide",
   "vote": {{"parlement": "europeen|national|aucun", "sujet_en": "mots-clés EN ANGLAIS du titre officiel du vote, ex : women's health menstrual products", "date": "AAAA-MM-JJ ou vide"}}}}],
@@ -827,22 +868,42 @@ Réponds uniquement en JSON :
 PROMPT_CONTEXTE = """Tu analyses une vidéo politique française pour une application neutre.
 Date du jour : {today}. Transcription : « {transcript} »
 
-Opinions repérées dans la vidéo :
+Opinions repérées dans la vidéo (index entre crochets) :
 {opinions}
 
-Résultats de recherche sur les positions politiques autour de : « {question} »
+Grande question de la vidéo : « {question} »
+Candidats déclarés ou pressentis pour 2027 : {candidats}
+
+Résultats de recherche (positions de responsables politiques), numérotés [P..] :
 {positions}
 
-Consignes :
-- Pour chaque opinion : la question de fond, statut ("Débat ouvert" ou "Large consensus"), arguments pour et contre.
-- "autres_camps" : positions réelles et documentées de responsables d'au moins 3 bords différents sur la question,
-  avec le code de la source [P..] quand il y en a une. N'invente aucune citation.
-- "candidats_2027" : position des principaux candidats déclarés ou pressentis pour 2027, seulement si documentée.
+Consignes (neutralité absolue, même exigence pour tous les camps) :
+- "opinions" : pour chaque opinion, "genre" (Prévision, Lien de cause, Jugement, Proposition ou Valeur),
+  "titre" (5 à 8 mots), la "question" de fond posée aux experts, "statut" ("Débat ouvert" ou "Large consensus"),
+  et des arguments "pour" et "contre" tirés des résultats ou de faits connus et vérifiables (pas d'invention).
+- "debat" : la proposition centrale défendue ou attaquée par la vidéo, sous forme de question oui/non courte
+  (ex : « Appliquer le programme économique de La France insoumise ? »), et "position_video" : Pour, Contre
+  ou Nuancé (ce que défend la vidéo).
+- "positions" : UNIQUEMENT des personnes dont un résultat [P..] rapporte la position sur cette question.
+  Pour chacune : "qui", "parti", "position" (Pour, Contre ou Nuancé, par rapport à la question du débat),
+  "citation" recopiée MOT POUR MOT du résultat (10 à 35 mots), "source" (code P..). Pas de source = pas de ligne.
+  Ne déduis jamais une position de l'étiquette d'un parti.
+- "reponse" : l'objection la plus solide qu'on peut opposer à la thèse de la vidéo, en 1 à 3 phrases simples,
+  formulée comme une réplique (« … »), avec "appui" (l'institution ou l'expert qui la soutient) et "source" (code
+  P.. si un résultat la soutient, sinon vide). Une objection factuelle et sérieuse, jamais une attaque personnelle.
+- "procedes" : 2 à 5 procédés de communication utilisés par la vidéo (ex : « Exemples d'autres pays »,
+  « Question rhétorique de clôture », « Interpellation directe », « Chiffre choc sans contexte »), chacun avec
+  "nom" (2 à 4 mots) et "exemple" (passage court de la transcription).
+- "a_qui_sert" : à quoi sert la vidéo, en une phrase factuelle (ex : « La vidéo défend le programme économique
+  de La France insoumise pour 2027. »).
 
 Réponds uniquement en JSON :
-{{"opinions": [{{"index": 5, "question": "...", "statut": "Débat ouvert", "pour": ["..."], "contre": ["..."]}}],
-"autres_camps": [{{"question": "...", "positions": [{{"qui": "Nom", "parti": "...", "position": "Pour|Contre|Autre idée", "resume": "...", "source": "P2"}}]}}],
-"candidats_2027": [{{"nom": "...", "parti": "...", "position": "Pour|Contre|Autre idée", "resume": "..."}}]}}"""
+{{"opinions": [{{"index": 5, "genre": "Prévision", "titre": "...", "question": "...", "statut": "Débat ouvert", "pour": ["..."], "contre": ["..."]}}],
+"debat": {{"question": "...", "position_video": "Pour"}},
+"positions": [{{"qui": "Nom", "parti": "...", "position": "Pour|Contre|Nuancé", "citation": "...", "source": "P2"}}],
+"reponse": {{"texte": "...", "appui": "...", "source": "P3"}},
+"procedes": [{{"nom": "...", "exemple": "..."}}],
+"a_qui_sert": "..."}}"""
 
 
 def court_detail(x) -> str:
@@ -915,14 +976,14 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     partiel(jid, transcription=transcript[:600])
     base = llm_json(PROMPT_EXTRACT.format(today=time.strftime("%d/%m/%Y"), meta=meta_txt, transcript=transcript[:12000]), jid)
     nb = sum(1 for p in dicts(base.get("phrases")) if p.get("type") == "fait")
-    if nb < 2 and len(transcript) > 800 and base.get("politique") is not False:
+    if nb < max(2, len(transcript) // 450) and len(transcript) > 800 and base.get("politique") is not False:
         # extraction trop maigre pour une vidéo longue : on redemande une fois
         log(jid, f"seulement {nb} fait(s) repéré(s) : nouvel essai d'extraction")
         try:
             base2 = llm_json(PROMPT_EXTRACT.format(today=time.strftime("%d/%m/%Y"), meta=meta_txt,
                                                    transcript=transcript[:12000])
                              + "\n\nIMPORTANT : liste TOUTES les affirmations vérifiables de la vidéo "
-                               "(chiffres, votes, dates, faits), en général entre 4 et 10.", jid)
+                               "(chiffres, votes, dates, faits), en général entre 6 et 15.", jid)
             if sum(1 for p in dicts(base2.get("phrases")) if p.get("type") == "fait") > nb:
                 base = base2
         except Exception as e:
@@ -932,12 +993,45 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         base["orientation"] = {"bord": str(base.get("orientation") or "neutre"), "raison": ""}
     if base.get("politique") is False:
         return base
-    phrases = dicts(base.get("phrases"))[:12]
+    phrases = dicts(base.get("phrases"))[:24]
     orateur = base.get("orateur") or ""
     for p in phrases:
         p["personnes"] = strs(p.get("personnes"))
     partiel(jid, titre=base.get("titre", ""), orateur=orateur,
             phrases=[{"titre": p.get("titre_court", ""), "type": p.get("type", ""), "etat": "attente"} for p in phrases])
+
+    # ---- contexte (positions des camps et des candidats 2027, opinions, procédés, réponse possible) :
+    # calculé en tâche de fond pendant la recherche des preuves et la notation des faits
+    def calc_contexte():
+        extra, lignes_p = {}, []
+        try:
+            question = base.get("question_principale") or ""
+            courte = base.get("requete_positions") or question
+            requetes = [courte, question + " position partis 2027"]
+            # positions des principaux candidats 2027 : une recherche courte par candidat (en parallèle)
+            requetes += [f"{nom} {courte}" for nom in candidats_2027()[:8]]
+            with ThreadPoolExecutor(max_workers=6) as ex_p:
+                res = list(ex_p.map(lambda q: (q, web_search(q, 3)), [q for q in requetes if q.strip()]))
+            vus = set()
+            for q, rs in res:
+                for r in rs:
+                    if r["url"] in vus:
+                        continue
+                    vus.add(r["url"])
+                    code = f"P{len(extra) + 1}"
+                    extra[code] = {**r, "texte": r.get("extrait", "")}
+                    lignes_p.append(f"{code} : {r['titre']} — {r['extrait']}")
+            ops = "\n".join(f"[{i}] « {p.get('citation', '')} »" for i, p in enumerate(phrases) if p.get("type") == "opinion")
+            v_ = llm_json(PROMPT_CONTEXTE.format(today=time.strftime("%d/%m/%Y"), transcript=transcript[:6000],
+                                                 opinions=ops or "(aucune)", question=question,
+                                                 candidats=", ".join(candidats_2027()),
+                                                 positions="\n".join(lignes_p[:40]) or "(aucun résultat)"), jid)
+        except Exception as e:
+            log(jid, "contexte échoué : " + str(e)[:200])
+            v_ = {}
+        return v_, extra
+    ex_ctx = ThreadPoolExecutor(max_workers=1)
+    fut_ctx = ex_ctx.submit(calc_contexte)
 
     # ---- preuves : mémoire d'abord, puis fact-checks, sources officielles, pages lues en entier
     set_job(jid, step="Mémoire, fact-checks et sources officielles", progress=40)
@@ -1049,10 +1143,24 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                                         for x in pr if x["type"] == "factcheck"), None))
         return i, pr, len(hits)
 
-    with ThreadPoolExecutor(max_workers=4) as ex:
-        for i, pr, nh in ex.map(collecte, faits_idx):
+    # recherche des preuves en parallèle, bornée à 50 s : un fait trop long à documenter part avec ce qu'on a
+    from concurrent.futures import wait as _attendre
+    ex_c = ThreadPoolExecutor(max_workers=8)
+    futs = {ex_c.submit(collecte, i): i for i in faits_idx}
+    finis, en_retard = _attendre(futs, timeout=50)
+    for f_ in finis:
+        try:
+            i, pr, nh = f_.result()
             preuves_par[i] = pr
             n_mem += nh
+        except Exception as e:
+            log(jid, "collecte : " + str(e)[:150])
+    for f_ in en_retard:
+        preuves_par.setdefault(futs[f_], [])
+        _maj_phrase(jid, futs[f_], detail="Recherche trop longue : on juge avec ce qu'on a")
+    if en_retard:
+        log(jid, f"{len(en_retard)} fait(s) : recherche coupée à 50 s")
+    ex_c.shutdown(wait=False)
     for i, p in enumerate(phrases):
         if p.get("type") != "fait":
             _maj_phrase(jid, i, etat="ignoree" if p.get("type") == "hors_note" else "attente")
@@ -1075,26 +1183,6 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             txt += "\n   (aucune preuve trouvée)"
         lignes[i] = txt
 
-    # ---- « positions des autres camps » : calculé en tâche de fond pendant la notation des faits
-    def calc_contexte():
-        extra, lignes_p = {}, []
-        try:
-            for q in filter(None, [base.get("requete_positions"),
-                                   (base.get("question_principale") or "") + " position partis 2027"]):
-                for r in web_search(q, 4):
-                    code = f"P{len(extra) + 1}"
-                    extra[code] = {**r, "texte": r.get("extrait", "")}
-                    lignes_p.append(f"{code} : {r['titre']} — {r['extrait']}")
-            ops = "\n".join(f"[{i}] « {p.get('citation', '')} »" for i, p in enumerate(phrases) if p.get("type") == "opinion")
-            v_ = llm_json(PROMPT_CONTEXTE.format(today=time.strftime("%d/%m/%Y"), transcript=transcript[:4000],
-                                                 opinions=ops or "(aucune)", question=base.get("question_principale", ""),
-                                                 positions="\n".join(lignes_p) or "(aucun résultat)"), jid)
-        except Exception as e:
-            log(jid, "contexte échoué : " + str(e)[:200])
-            v_ = {}
-        return v_, extra
-    ex_ctx = ThreadPoolExecutor(max_workers=1)
-    fut_ctx = ex_ctx.submit(calc_contexte)
 
     # ---- verdicts, par paquets de 3 affirmations (prompts courts = plus fiables, quotas respectés)
     log(jid, f"chrono : preuves réunies à {int(time.time() - t_scan)} s")
@@ -1335,14 +1423,56 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     for o in dicts(v.get("opinions")):
         i = as_int(o.get("index"))
         idee = phrases[i].get("citation", "") if isinstance(i, int) and 0 <= i < len(phrases) else o.get("idee", "")
-        opinions.append({"idee": idee, "question": o.get("question", ""), "statut": o.get("statut", "Débat ouvert"),
+        if not idee:
+            continue
+        genre = str(o.get("genre") or (phrases[i].get("genre") if isinstance(i, int) and 0 <= i < len(phrases) else "") or "")
+        opinions.append({"idee": idee, "titre": str(o.get("titre") or "")[:80], "genre": genre[:20],
+                         "question": o.get("question", ""), "statut": o.get("statut", "Débat ouvert"),
                          "pour": strs(o.get("pour")), "contre": strs(o.get("contre")), "sources": []})
-    camps = dicts(v.get("autres_camps"))
-    for q in camps:
-        q["positions"] = dicts(q.get("positions"))
-        for p in q["positions"]:
-            s_ = src(strs(p.get("source")))
-            p["source"] = s_[0] if s_ else None
+    deja = {o["idee"] for o in opinions}
+    for p_ in phrases:  # opinions repérées mais oubliées par le contexte : on les montre quand même
+        if p_.get("type") == "opinion" and p_.get("citation") and p_["citation"] not in deja:
+            opinions.append({"idee": p_["citation"], "titre": p_.get("titre_court", ""), "genre": str(p_.get("genre") or ""),
+                             "question": "", "statut": "Débat ouvert", "pour": [], "contre": [], "sources": []})
+    # positions : seulement celles dont la citation figure vraiment dans la source (sinon on n'affiche rien)
+    debat = v.get("debat") if isinstance(v.get("debat"), dict) else {}
+    positions, vus_qui = [], set()
+    for p_ in dicts(v.get("positions")):
+        code = str(p_.get("source") or "").strip("[] ")
+        cit = str(p_.get("citation") or "").strip()
+        qui = str(p_.get("qui") or "").strip()
+        if not qui or qui.lower() in vus_qui or code not in pool or not cit:
+            continue
+        if not sources.preuve_trouvee(cit, [pool[code].get("texte", ""), pool[code].get("titre", "")]):
+            log(jid, f"position écartée (citation introuvable dans la source) : {qui}")
+            continue
+        vus_qui.add(qui.lower())
+        pos = str(p_.get("position") or "").strip().capitalize()
+        positions.append({"qui": qui, "parti": str(p_.get("parti") or ""), "position": pos if pos in ("Pour", "Contre", "Nuancé") else "Nuancé",
+                          "citation": cit[:300], "source": (src([code]) or [None])[0]})
+    q_debat = str(debat.get("question") or base.get("question_principale") or "")
+    camps = [{"question": q_debat, "position_video": str(debat.get("position_video") or ""),
+              "positions": positions}] if (positions or q_debat) else []
+    # candidats 2027 : ceux qui ont une position sourcée, puis la liste de ceux sans prise de position trouvée
+    noms_c = candidats_2027()
+    def _norm(n):
+        return re.sub(r"[^a-z]", "", unicodedata.normalize("NFKD", n).encode("ascii", "ignore").decode().lower())
+    cands = []
+    for nom in noms_c:
+        nn = _norm(nom)
+        pos_c = next((p_ for p_ in positions if _norm(p_["qui"]) == nn or (len(nn) > 6 and nn in _norm(p_["qui"]))), None)
+        if pos_c:
+            cands.append({"nom": nom, "parti": pos_c["parti"], "position": pos_c["position"],
+                          "resume": pos_c["citation"], "source": pos_c["source"]})
+    sans_position = [n for n in noms_c if n not in {c["nom"] for c in cands}]
+    rep = v.get("reponse") if isinstance(v.get("reponse"), dict) else {}
+    reponse_ = None
+    if str(rep.get("texte") or "").strip():
+        code_r = str(rep.get("source") or "").strip("[] ")
+        reponse_ = {"texte": str(rep["texte"]).strip()[:500], "appui": str(rep.get("appui") or "")[:150],
+                    "source": (src([code_r]) or [None])[0] if code_r in pool else None}
+    procedes = [{"nom": str(x.get("nom") or "")[:40], "exemple": str(x.get("exemple") or "")[:200]}
+                for x in dicts(v.get("procedes")) if x.get("nom")][:5]
 
     notes = [(phrases[i].get("note"), i) for i in faits_idx if phrases[i].get("note") is not None]
     a_verifier = None
@@ -1352,7 +1482,9 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             a_verifier = {"titre": phrases[i0].get("titre_court", ""), "note": n0,
                           "resume": " ".join(phrases[i0].get("explication", []))[:200]}
     base.update(phrases=phrases, opinions=opinions, autres_camps=camps,
-                candidats_2027=dicts(v.get("candidats_2027")), a_verifier=a_verifier,
+                candidats_2027=cands, candidats_sans_position=sans_position,
+                reponse=reponse_, procedes=procedes, a_qui_sert=str(v.get("a_qui_sert") or "")[:300],
+                a_verifier=a_verifier,
                 sources_web=[{"titre": r["titre"], "url": r["url"]} for r in pool.values() if r.get("url")],
                 memoire={"retrouves": n_mem},
                 preuves={"google": sum(1 for r in pool.values() if r.get("type") == "google"),
@@ -1898,7 +2030,7 @@ def _demarrage():
         print("purge historique :", e, flush=True)
     try:  # faits vérifiés à la main (Claude/Gemini, sources officielles) : importés une fois
         import faits_verifies
-        cle_ = "faits_verifies_v49"
+        cle_ = "faits_verifies_v50"
         if not officiel._kv(cle_):
             n = memoire.enregistrer({"phrases": faits_verifies.FAITS}, "", origine="verifie")
             officiel._kv(cle_, "1")
