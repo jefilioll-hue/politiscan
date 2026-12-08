@@ -358,6 +358,7 @@ GROQ_MODELS = [m.strip() for m in os.environ.get(
     "GROQ_MODELS", "openai/gpt-oss-120b,llama-3.3-70b-versatile,openai/gpt-oss-20b").split(",") if m.strip()]
 # modèles épuisés : {nom: heure jusqu'à laquelle on l'évite}
 COOLDOWN: dict = {}
+QUOTA_INFO: dict = {}  # dernier message de refus par modèle (pour comprendre quelle limite est atteinte)
 
 # Fournisseurs d'IA gratuits supplémentaires (API compatibles OpenAI). Chacun a ses propres quotas :
 # quand Groq ou Gemini sont « en pause », on bascule tout de suite sur un autre au lieu d'attendre.
@@ -502,12 +503,12 @@ def modeles_groq() -> list:
     return liste
 
 
-def llm_json(prompt: str, jid: str, attendre: int = 0) -> dict:
+def llm_json(prompt: str, jid: str, attendre: int = 0, gros: bool = False) -> dict:
     """attendre > 0 : si tous les modèles sont en pause, on attend (jusqu'à `attendre` secondes au total) et on réessaie."""
     fin = time.time() + attendre
     while True:
         try:
-            return _llm_json(prompt, jid)
+            return _llm_json(prompt, jid, gros=gros)
         except RuntimeError as e:
             if "Aucune clé" in str(e):
                 raise
@@ -523,7 +524,7 @@ def llm_json(prompt: str, jid: str, attendre: int = 0) -> dict:
             time.sleep(attente)
 
 
-def _llm_json(prompt: str, jid: str) -> dict:
+def _llm_json(prompt: str, jid: str, gros: bool = False) -> dict:
     chain = []
     # Mistral d'abord : gros quotas gratuits, rapide et bon en français ; puis Groq, Gemini et les autres
     for nom, url, cle_, modeles, jm in AUTRES_IA[:1]:
@@ -540,6 +541,9 @@ def _llm_json(prompt: str, jid: str) -> dict:
         raise RuntimeError("Aucune clé IA configurée (GROQ_API_KEY ou GEMINI_API_KEY).")
     autres = {nom: (url, cle_, jm) for nom, url, cle_, modeles, jm in AUTRES_IA}
     errors = []
+    if gros:
+        # tâches difficiles (repérer toutes les affirmations) : pas de petit modèle
+        chain = [(p_, m_) for p_, m_ in chain if not re.search(r"(?:^|[-/])(?:[1-9]b|[12]\db|3[0-2]b|small|lite|mini)(?:$|[-:])", m_.lower())] or chain
     for prov, model in chain:
         if COOLDOWN.get(prov + ":" + model, 0) > time.time():
             continue
@@ -556,10 +560,17 @@ def _llm_json(prompt: str, jid: str) -> dict:
             with LOCK:
                 JOBS.get(jid, {}).setdefault("modeles", []).append(model)
             return data
-        except QuotaError:
+        except QuotaError as qe:
             # Groq et Mistral : limites par minute ; Gemini et les autres : souvent par jour
-            COOLDOWN[model_cle] = time.time() + {"groq": 60, "mistral": 8}.get(prov, 15 * 60)
-            errors.append(f"{model} : quota atteint")
+            txt = str(qe).lower()
+            pause = {"groq": 60, "mistral": 8}.get(prov, 15 * 60)
+            if any(k in txt for k in ("month", "mois", "per day", "daily", "tokens per day", "tpd", "rpd")):
+                pause = 3600  # quota du jour ou du mois épuisé : inutile de réessayer toutes les 8 s
+            elif prov == "groq" and ("tpm" in txt or "per minute" in txt):
+                pause = 60
+            COOLDOWN[model_cle] = time.time() + pause
+            QUOTA_INFO[model_cle] = str(qe)[:160]
+            errors.append(f"{model} : quota atteint ({str(qe)[:90]})")
         except Exception as e:
             m_ = str(e).lower()
             if "timed out" in m_ or "timeout" in m_:
@@ -1124,7 +1135,8 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             log(jid, "recherche de vidéo identique : " + str(e)[:150])
     set_job(jid, step="Repérage des affirmations", progress=30)
     partiel(jid, transcription=transcript[:600])
-    base = llm_json(PROMPT_EXTRACT.format(today=time.strftime("%d/%m/%Y"), meta=meta_txt, transcript=transcript[:12000]), jid)
+    base = llm_json(PROMPT_EXTRACT.format(today=time.strftime("%d/%m/%Y"), meta=meta_txt, transcript=transcript[:12000]),
+                    jid, attendre=45, gros=True)
     nb = sum(1 for p in dicts(base.get("phrases")) if p.get("type") == "fait")
     if nb < max(2, len(transcript) // 450) and len(transcript) > 800 and base.get("politique") is not False:
         # extraction trop maigre pour une vidéo longue : on redemande une fois
@@ -1133,7 +1145,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             base2 = llm_json(PROMPT_EXTRACT.format(today=time.strftime("%d/%m/%Y"), meta=meta_txt,
                                                    transcript=transcript[:12000])
                              + "\n\nIMPORTANT : liste TOUTES les affirmations vérifiables de la vidéo "
-                               "(chiffres, votes, dates, faits), en général entre 6 et 15.", jid)
+                               "(chiffres, votes, dates, faits), en général entre 6 et 15.", jid, attendre=45, gros=True)
             if sum(1 for p in dicts(base2.get("phrases")) if p.get("type") == "fait") > nb:
                 base = base2
         except Exception as e:
@@ -1582,6 +1594,15 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             p["raison_inverifiable"] = raison_inverif(i, x)
 
     base["arguments"] = list(arguments.values())
+    non_faits = [i for i in faits_idx if not verdicts.get(i) and i in echec_ia]
+    if non_faits or len(faits_idx) < max(2, len(transcript) // 900):
+        base["incomplet"] = {
+            "faits_non_analyses": len(non_faits),
+            "texte": ("L'IA gratuite était saturée pendant ce scan : "
+                      + (f"{len(non_faits)} info(s) n'ont pas pu être vérifiées. " if non_faits else "")
+                      + ("Peu d'affirmations ont été repérées pour une vidéo aussi longue. " if len(faits_idx) < max(2, len(transcript) // 900) else "")
+                      + "Ce résultat est partiel : relance le scan dans quelques minutes.")}
+        log(jid, "scan incomplet : " + base["incomplet"]["texte"] + " | refus : " + " ; ".join(f"{k}={v[:70]}" for k, v in list(QUOTA_INFO.items())[-4:]))
 
     # ---- opinions, autres camps, candidats 2027
     set_job(jid, step="Positions des autres camps", progress=90)

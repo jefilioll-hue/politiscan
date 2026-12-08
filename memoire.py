@@ -323,6 +323,8 @@ def scan_fiable(res) -> bool:
     ph = res.get("phrases") or []
     if not any(p.get("type") == "fait" for p in ph):
         return False
+    if res.get("incomplet"):
+        return False
     return not any((p.get("raison_inverifiable") or {}).get("code") == "non_analyse" for p in ph)
 
 

@@ -515,6 +515,7 @@ function render(d,id){
     ${d.orientation?`<div class="small">${bd((d.orientation.bord||"").toLowerCase().includes("gauche")?"gauche":(d.orientation.bord||"").toLowerCase().includes("droite")?"droite":(d.orientation.bord||"").toLowerCase().includes("centre")?"centre":"neutre")} <span class="mute">${esc(d.orientation.raison||"")} (estimation IA)</span></div>`:""}
     <div class="scorebox">${anneau(S.valeur)}<div class="stack" style="gap:6px;align-items:flex-start"><span class="pill c-${esc(S.couleur)}">${esc(S.label)}</span><span class="small mute">${S.nb_arguments?`Moyenne de ${S.nb_arguments_notes} argument${S.nb_arguments_notes>1?"s":""} (${S.nb_notees} infos notées)`:`${S.nb_notees} fait${S.nb_notees>1?"s":""} noté${S.nb_notees>1?"s":""} sur ${S.nb_phrases} phrases`}</span></div></div>
     ${barres(ph)}
+    ${d.incomplet?`<div class="proof" style="border-color:var(--orange)"><b>⚠ Analyse incomplète</b> ${esc(d.incomplet.texte)} ${m.lien&&safeUrl(m.lien)?`<a href="/scan?code=${encodeURIComponent(code())}&url=${encodeURIComponent(m.lien)}&refaire=1">Relancer le scan</a>`:""}</div>`:""}
     ${S.insuffisant?`<div class="small" style="color:var(--orange)">Note calculée sur seulement ${S.nb_notees} fait${S.nb_notees>1?"s":""} vérifié${S.nb_notees>1?"s":""} sur ${S.nb_faits} : pas assez de preuves pour juger la vidéo dans son ensemble.</div>`:""}
   </div>`;
   {const no=faits.filter(p=>p.note!=null),fx=no.filter(p=>p.note<=4).length,nu=no.filter(p=>p.note>4&&p.note<=6).length,vr=no.filter(p=>p.note>=7).length,iv=faits.length-no.length;
