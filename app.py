@@ -381,6 +381,8 @@ MISTRAL_DERNIER = [0.0]
 
 def _openai_compat(url: str, key: str, model: str, prompt: str, json_mode: bool) -> str:
     corps = {"model": model, "temperature": 0.2, "messages": [{"role": "user", "content": prompt}]}
+    if "gpt-oss" in model:
+        corps["reasoning_effort"] = "low"
     if json_mode:
         corps["response_format"] = {"type": "json_object"}
     for essai in range(3):
@@ -418,10 +420,43 @@ class AccesError(Exception):
 def extract_json(text: str) -> dict:
     text = (text or "").strip()
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
     start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end < 0:
-        raise ValueError("Réponse IA illisible")
-    return json.loads(text[start:end + 1])
+    if start < 0:
+        raise ValueError("Réponse IA illisible (vide ou sans JSON : " + text[:60].replace("\n", " ") + ")")
+    try:
+        return json.loads(text[start:end + 1])
+    except Exception:
+        pass
+    # réponse coupée en route : on garde tout jusqu'au dernier élément COMPLET et on referme le reste
+    # (un verdict à moitié écrit n'est jamais gardé)
+    t = text[start:]
+    fins = [k for k, c in enumerate(t) if c == "}"][::-1][:60]
+    for k in fins:
+        morceau = t[:k + 1]
+        pile, dans_chaine, esc = [], False, False
+        for c in morceau:
+            if dans_chaine:
+                if esc:
+                    esc = False
+                elif c == "\\":
+                    esc = True
+                elif c == '"':
+                    dans_chaine = False
+                continue
+            if c == '"':
+                dans_chaine = True
+            elif c in "{[":
+                pile.append("}" if c == "{" else "]")
+            elif c in "}]" and pile:
+                pile.pop()
+        if dans_chaine:
+            continue
+        try:
+            return json.loads(morceau + "".join(reversed(pile)))
+        except Exception:
+            continue
+    raise ValueError("Réponse IA illisible (JSON incomplet)")
 
 
 def _gemini(model: str, prompt: str) -> str:
@@ -441,9 +476,11 @@ def _gemini(model: str, prompt: str) -> str:
 
 
 def _groq(model: str, prompt: str) -> str:
-    corps = {"model": model, "temperature": 0.2,
+    corps = {"model": model, "temperature": 0.2, "max_completion_tokens": 8000,
              "response_format": {"type": "json_object"},
              "messages": [{"role": "user", "content": prompt}]}
+    if "gpt-oss" in model:
+        corps["reasoning_effort"] = "low"
     for essai in range(2):
         r = httpx.post("https://api.groq.com/openai/v1/chat/completions",
                        headers={"Authorization": f"Bearer {GROQ_KEY}"}, json=corps, timeout=180)
@@ -558,7 +595,8 @@ def _llm_json(prompt: str, jid: str, gros: bool = False) -> dict:
     errors = []
     if gros:
         # tâches difficiles (repérer toutes les affirmations) : pas de petit modèle
-        chain = [(p_, m_) for p_, m_ in chain if not re.search(r"(?:^|[-/])(?:[1-9]b|[12]\db|3[0-2]b|small|lite|mini)(?:$|[-:])", m_.lower())] or chain
+        petit = lambda m_: bool(re.search(r"(?:^|[-/])(?:[1-9]b|[12]\db|3[0-2]b|small|lite|mini)(?:$|[-:])", m_.lower()))
+        chain = [c for c in chain if not petit(c[1])] + [c for c in chain if petit(c[1])]
     for prov, model in chain:
         if COOLDOWN.get(prov + ":" + model, 0) > time.time():
             continue
@@ -1937,6 +1975,22 @@ def run_job(jid: str, url: str | None = None, upload_path: Path | None = None, m
         import traceback
         log(jid, "ERREUR : " + msg[:800] + "\n" + traceback.format_exc()[-1500:])
         blocked = msg.startswith("BLOQUE:")
+        if msg.startswith("Tous les modèles IA ont échoué"):
+            # message compréhensible ; le détail technique reste dans les journaux
+            raisons = []
+            if "mistral" in msg and ("refusé" in msg or "abonnement" in msg):
+                raisons.append("Mistral refuse la clé (offre gratuite à réactiver sur console.mistral.ai)")
+            if "gemini" in msg and "quota" in msg:
+                raisons.append("le quota gratuit du jour de Gemini est épuisé (il se recharge vers 9 h)")
+            if "illisible" in msg:
+                raisons.append("Groq a renvoyé une réponse incomplète")
+            if "quota" in msg and "openai/" in msg:
+                raisons.append("Groq est saturé pour quelques minutes")
+            set_job(jid, status="error", blocked=False,
+                    error="Les IA gratuites ne répondent pas pour l'instant : "
+                          + ("; ".join(raisons) or "quotas atteints") + ". Réessaie dans quelques minutes.",
+                    detail=msg[:600])
+            return
         set_job(jid, status="error", blocked=blocked,
                 error=("Instagram (ou la plateforme) a refusé de donner la vidéo au serveur."
                        if blocked else msg[:400]),
