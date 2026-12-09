@@ -313,7 +313,7 @@ def cle_video(lien: str) -> str:
     return lien.split("?")[0].rstrip("/")
 
 
-VERSION_ANALYSE = 1796727295  # les fiches faites avant les dernières corrections ne sont pas réutilisées
+VERSION_ANALYSE = 1796804126  # les fiches faites avant les dernières corrections ne sont pas réutilisées
 
 
 def scan_fiable(res) -> bool:
