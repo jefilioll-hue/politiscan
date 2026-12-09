@@ -126,7 +126,7 @@ label{font-weight:600;display:block;margin-bottom:6px}
 .wait{display:grid;gap:14px}
 .bar{height:12px;border-radius:99px;background:var(--soft);overflow:hidden}
 .bar>i{display:block;height:100%;width:2%;border-radius:99px;background:linear-gradient(90deg,var(--accent),color-mix(in srgb,var(--accent) 55%,#fff));transition:width .8s ease}
-.pct{font:800 30px var(--display);font-variant-numeric:tabular-nums;white-space:nowrap}
+.pct{font:800 30px var(--display);font-variant-numeric:tabular-nums;white-space:nowrap;min-width:3.4em;text-align:right;flex:none}
 .steps{list-style:none;margin:0;padding:0;display:grid;gap:8px}
 .steps li{display:flex;gap:10px;align-items:center;color:var(--mute)}
 .steps li b{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:13px;background:var(--soft);flex:none}
@@ -142,11 +142,13 @@ label{font-weight:600;display:block;margin-bottom:6px}
 .live .row .rr .chip{white-space:nowrap}
 #tip{min-height:66px}
 .chip{font-size:13px;font-weight:700;padding:3px 9px;border-radius:99px;white-space:nowrap}
+#step{margin:0;font-size:20px;line-height:1.25;height:2.5em;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;flex:1;min-width:0;padding-right:10px}
+.dots{display:inline-block;width:1.2em;text-align:left}
 .dots::after{content:"";animation:dt 1.4s steps(4) infinite}@keyframes dt{0%{content:""}25%{content:"."}50%{content:".."}75%{content:"..."}}
 </style>
 <section id="wait" class="wait" hidden>
   <div class="card stack">
-    <div style="display:flex;justify-content:space-between;align-items:baseline"><h2 id="step">Récupération de la vidéo</h2><span class="pct" id="pct">0 %</span></div>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start"><h2 id="step">Récupération de la vidéo</h2><span class="pct" id="pct">0 %</span></div>
     <div class="bar" role="progressbar" aria-label="Avancement du scan"><i id="barfill"></i></div>
     <ol class="steps" id="steps"></ol>
     <div class="tip" id="tip"></div>

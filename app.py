@@ -716,6 +716,34 @@ def regrouper_arguments(args: list, phrases: list) -> dict:
     return {k: v for k, v in out.items() if k in utilises}
 
 
+def reponse_de_secours(phrases: list, arguments: dict):
+    """Si l'IA n'a pas rédigé de réponse : on en construit une à partir de ce qui a été vérifié
+    (argument qui ne prouve pas sa thèse, ou chiffre inexact), avec sa source."""
+    def source_de(ps):
+        for p in ps:
+            if (p.get("preuve_source") or {}).get("url"):
+                return {"titre": p["preuve_source"].get("titre", ""), "url": p["preuve_source"]["url"]}
+            for s0 in p.get("sources") or []:
+                if s0.get("url"):
+                    return s0
+        return None
+    for a in arguments.values():
+        if a.get("portee_ok") is False and (a.get("portee_court") or a.get("portee")):
+            ps = [p for p in phrases if p.get("argument") == a["id"]]
+            return {"texte": f"Sur « {a['titre']} » : les chiffres cités sont en partie exacts, mais "
+                             f"{(a.get('portee_court') or '').rstrip('.').lower() or 'ils ne prouvent pas tout'}. "
+                             + (a.get("portee") or ""),
+                    "appui": "Ce que montrent les sources sur cet argument", "source": source_de(ps)}
+    faibles = sorted([p for p in phrases if p.get("type") == "fait" and isinstance(p.get("note"), (int, float))
+                      and p["note"] <= 6 and not p.get("sans_preuve")], key=lambda p: p["note"])
+    if faibles:
+        p = faibles[0]
+        corr = p.get("correction") or " ".join(p.get("explication") or [])[:300]
+        return {"texte": f"« {p.get('titre_court', '')} » : c'est à nuancer. {corr}",
+                "appui": f"Noté {p['verdict']} ({p['note']}/10) d'après la source", "source": source_de([p])}
+    return None
+
+
 def _ocr_images(images: list, jid: str = "", limite_s: float = 330.0) -> list:
     """OCR local. Le serveur gratuit est lent : on affiche l'avancement et une estimation du temps restant."""
     debut = time.time()
@@ -1218,6 +1246,8 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     orateur = base.get("orateur") or ""
     for p in phrases:
         p["personnes"] = strs(p.get("personnes"))
+    # appels à s'abonner / commenter / partager, transitions : ni fait ni avis, on ne les montre pas
+    phrases = [p for p in phrases if p.get("type") in ("fait", "opinion")]
     arguments = regrouper_arguments(dicts(base.get("arguments")), phrases)
     log(jid, f"{sum(1 for p in phrases if p.get('type') == 'fait')} faits regroupés en {len(arguments)} arguments")
     partiel(jid, titre=base.get("titre", ""), orateur=orateur,
@@ -1308,7 +1338,10 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         # fait déjà vérifié qui dit la même chose, avec sa preuve d'origine et sa source : on le reprend tel quel
         # (pas d'IA, pas d'attente). Sauf si la phrase sert d'argument à une thèse : il faut alors juger la portée.
         if not str(p.get("vise") or "").strip():
-            for h in hits:
+            # faits vérifiés à la main d'abord ; un « Faux » laissé par l'IA n'est jamais recopié sans être rejugé
+            for h in sorted(hits, key=lambda h: h.get("origine") not in ("correction", "verifie")):
+                if h.get("origine") not in ("correction", "verifie") and (h.get("note") is not None and h["note"] <= 2):
+                    continue
                 proche_ = memoire_proche(h, texte_p, 0.6 if h.get("origine") in ("correction", "verifie") else 0.75)
                 a_source = h.get("preuve") and any(s_.get("url") for s_ in (h.get("sources") or []))
                 if proche_ and a_source and h.get("note") is not None and (
@@ -1625,7 +1658,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         ok = bool(preuve) and sources.preuve_trouvee(preuve, [texte_src] + [pv["texte"] for pv in preuves_par.get(i, [])])
         verdict = str(x.get("verdict") or "")
         note = as_int(x.get("note"))
-        if not ok and verdict.lower().startswith("faux"):
+        if not ok and (verdict.lower().startswith(("faux", "erron", "inexact")) or (note is not None and note <= 2)):
             # « Faux » sans extrait de source qui le montre : on n'accuse pas sans preuve
             r_ = raison_inverif(i, x)
             p.update(note=None, verdict="Invérifiable", explication=[r_["texte"]], raison_inverifiable=r_,
@@ -1725,6 +1758,10 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         code_r = str(rep.get("source") or "").strip("[] ")
         reponse_ = {"texte": str(rep["texte"]).strip()[:500], "appui": str(rep.get("appui") or "")[:150],
                     "source": (src([code_r]) or [None])[0] if code_r in pool else None}
+    log(jid, f"contexte : {len(dicts(v.get('opinions')))} opinions, {len(dicts(v.get('positions')))} positions, "
+             f"réponse={'oui' if reponse_ else 'non'}, {len(dicts(v.get('procedes')))} procédés")
+    if not reponse_:
+        reponse_ = reponse_de_secours(phrases, arguments)
     procedes = [{"nom": str(x.get("nom") or "")[:40], "exemple": str(x.get("exemple") or "")[:200]}
                 for x in dicts(v.get("procedes")) if x.get("nom")][:5]
 
@@ -1847,6 +1884,9 @@ def verifier_info(texte: str, jid: str) -> dict:
     code = str(x.get("source") or "").strip("[] ")
     preuve = str(x.get("preuve") or "").strip()
     ok = bool(preuve) and sources.preuve_trouvee(preuve, [pool.get(code, {}).get("texte", "")] + [p_["texte"] for p_ in pr])
+    n_ = as_int(x.get("note"))
+    if not ok and (verdict.lower().startswith(("faux", "erron", "inexact")) or (n_ is not None and n_ <= 2)):
+        inv = True  # on n'affiche jamais « Faux » sans l'extrait de source qui le montre
     p = {"type": "fait", "citation": texte, "titre_court": texte[:70], "personnes": [],
          "verdict": "Invérifiable" if inv else libelle(verdict),
          "note": None if inv else calibrer(verdict, as_int(x.get("note"))),
@@ -2300,7 +2340,7 @@ def _demarrage():
         print("purge historique :", e, flush=True)
     try:  # faits vérifiés à la main (Claude/Gemini, sources officielles) : importés une fois
         import faits_verifies
-        cle_ = "faits_verifies_v50"
+        cle_ = "faits_verifies_v51"
         if not officiel._kv(cle_):
             n = memoire.enregistrer({"phrases": faits_verifies.FAITS}, "", origine="verifie")
             officiel._kv(cle_, "1")
