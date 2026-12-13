@@ -1009,7 +1009,13 @@ RÈGLES DE CLASSEMENT (importantes) :
 - Quand l'orateur répond à quelqu'un (« X dit que… mais en réalité… »), garde la thèse de X dans "vise" : on
   vérifiera si les chiffres avancés la prouvent ou la réfutent vraiment.
 Pour chaque fait et chaque opinion, écris une requête de recherche web courte et précise en français
-(mots-clés, année, source probable) pour la vérifier.
+(mots-clés, année, source probable) pour la vérifier. Remplace les pronoms par les vrais noms (« avec elle »
+→ « Marine Le Pen », « leur programme » → « programme RN 2027 »).
+Quand un fait contient PLUSIEURS points à vérifier, en particulier « aujourd'hui c'est X, avec eux ce serait Y »,
+donne dans "requetes" une requête par point : une pour la règle actuelle (ex : « décote retraite 1,25 % par
+trimestre manquant »), une pour la proposition (ex : « Marine Le Pen réforme retraites décote 5 % trimestre »).
+"vote" : seulement si la phrase parle d'un vote (« ont voté contre », « s'est abstenu »). Une mesure de programme
+ou une proposition n'est PAS un vote : mets alors "parlement": "aucun".
 Identifie aussi la grande question politique de la vidéo, et l'orientation politique du message de la vidéo :
 "gauche" s'il défend la gauche ou attaque la droite, "droite" s'il défend la droite ou attaque la gauche,
 "centre" pour le camp présidentiel / centriste, "neutre" pour un contenu informatif équilibré. Tu classes le
@@ -1019,7 +1025,7 @@ Réponds uniquement en JSON :
 {{"politique": true, "titre": "phrase la plus marquante, 8 à 20 mots", "orateur": "nom ou 'Voix non identifiée'",
 "format": "ex : Analyse face caméra sur les sondages", "resume": "3 phrases",
 "arguments": [{{"titre": "titre de l'argument, 4 à 8 mots", "these": "ce que l'orateur veut prouver avec, en une phrase"}}],
-"phrases": [{{"citation": "...", "titre_court": "5 à 8 mots", "type": "fait|opinion|hors_note", "argument": "titre exact de son argument, ou vide pour une liaison", "requete": "...",
+"phrases": [{{"citation": "...", "titre_court": "5 à 8 mots", "type": "fait|opinion|hors_note", "argument": "titre exact de son argument, ou vide pour une liaison", "requete": "...", "requetes": ["requête par point à vérifier, 1 à 3"],
   "genre": "pour une opinion seulement : Prévision|Lien de cause|Jugement|Proposition|Valeur",
   "personnes": ["Nom Prénom des personnalités ou partis dont parle la phrase, ex : Jordan Bardella, RN"],
   "vise": "si la phrase sert d'argument pour contredire ou appuyer une thèse précise, cette thèse en une phrase avec son auteur (ex : « Jordan Bardella : la quasi-totalité des violences de rue sont liées à l'immigration ») ; sinon vide",
@@ -1367,11 +1373,28 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                                           or re.search(r"vot|abst|contre|pour", p.get("citation", ""), re.I))) else None
             _maj_phrase(jid, i, detail="Fact-checks et pages web (AFP, Décodeurs…)")
             pr += sources.preuves(p.get("citation", ""), p.get("requete", ""), noms, vote=vote, rapport=ue)
+            # une recherche par point à vérifier (« aujourd'hui X » / « avec eux Y ») : sinon l'un des deux manque
+            autres_q = [q for q in strs(p.get("requetes")) if q.strip() and q.strip() != p.get("requete", "").strip()][:2]
+            if autres_q:
+                _maj_phrase(jid, i, detail="Recherche de chaque point de l'affirmation…")
+                vus_u = {x.get("url") for x in pr}
+                for q in autres_q:
+                    try:
+                        for x in sources.preuves(q, q, noms, max_pages=2, factcheck=False):
+                            if x.get("url") not in vus_u:
+                                vus_u.add(x.get("url"))
+                                pr.append(x)
+                    except Exception as e:
+                        log(jid, "recherche par point : " + str(e)[:120])
             # pas de vote, fact-check ni source officielle : recherche Google (quota gratuit mensuel)
             # (sauf fact-check publié : les scrutins trouvés par mots-clés ne suffisent pas toujours)
             if not any(x["type"] == "factcheck" for x in pr):
                 _maj_phrase(jid, i, detail="Recherche Google en cours…")
-                pr = pr + sources.recherche_google(p.get("citation", ""), noms, compteur=memoire.compter)
+                cit_g = p.get("citation", "")
+                if strs(p.get("requetes")):
+                    cit_g += " (points à vérifier : " + " ; ".join(strs(p.get("requetes"))[:3]) + ")"
+                pr = pr + sources.recherche_google(cit_g, noms, compteur=memoire.compter)
+        pr = [x for x in pr if sources.url_utile(x.get("url", ""))]
         try:  # la raison que la personne visée a donnée (pour ne pas laisser un reproche sans l'explication)
             _maj_phrase(jid, i, detail="Recherche de l'explication donnée par la personne visée…")
             scr = [x["url"] for x in pr if x.get("type") == "vote" and "assemblee-nationale.fr" in x.get("url", "")
@@ -1620,7 +1643,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
             if c not in pool:
                 continue
             for s0 in pool[c].get("memoire") or pool[c].get("liens") or [{"titre": pool[c]["titre"], "url": pool[c].get("url", "")}]:
-                if s0.get("url") and s0 not in out:
+                if s0.get("url") and s0 not in out and sources.url_utile(s0["url"]):
                     out.append({"titre": s0.get("titre", ""), "url": s0["url"]})
         return out
 
@@ -1863,7 +1886,7 @@ def verifier_info(texte: str, jid: str) -> dict:
             if c not in pool:
                 continue
             for s0 in pool[c].get("memoire") or pool[c].get("liens") or [{"titre": pool[c]["titre"], "url": pool[c].get("url", "")}]:
-                if s0.get("url") and s0 not in out:
+                if s0.get("url") and s0 not in out and sources.url_utile(s0["url"]):
                     out.append({"titre": s0.get("titre", ""), "url": s0["url"]})
         return out
 
@@ -2340,7 +2363,7 @@ def _demarrage():
         print("purge historique :", e, flush=True)
     try:  # faits vérifiés à la main (Claude/Gemini, sources officielles) : importés une fois
         import faits_verifies
-        cle_ = "faits_verifies_v51"
+        cle_ = "faits_verifies_v52"
         if not officiel._kv(cle_):
             n = memoire.enregistrer({"phrases": faits_verifies.FAITS}, "", origine="verifie")
             officiel._kv(cle_, "1")

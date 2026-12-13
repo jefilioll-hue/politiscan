@@ -551,12 +551,20 @@ def passages(texte: str, cible: set, n: int = 2, taille: int = 420) -> list:
     return [f for s, f in notes[:n] if s >= 2]
 
 
+def url_utile(u: str) -> bool:
+    """Écarte les pages qui ne sont pas des sources : blocage anti-robot de Google, redirections techniques."""
+    u = (u or "").lower()
+    return bool(u) and not any(k in u for k in ("google.com/sorry", "/sorry/index", "accounts.google.",
+                                                "consent.google.", "consent.youtube."))
+
+
 def preuves(citation: str, requete: str, personnes: list, max_pages: int = 3, vote: dict | None = None,
-            rapport: dict | None = None) -> list:
+            rapport: dict | None = None, factcheck: bool = True) -> list:
     """Retourne une liste de preuves : {titre, url, type, texte}, les plus fiables d'abord."""
     cible = mots(citation + " " + requete + " " + " ".join(personnes))
     out = []
-    out += factchecks(citation)
+    if factcheck:
+        out += factchecks(citation)
     vote = vote or {}
     if rapport or str(vote.get("parlement", "")).startswith("europ") or (
             EUROPE.search(citation + " " + requete) and vote.get("sujet_en")):
@@ -566,7 +574,7 @@ def preuves(citation: str, requete: str, personnes: list, max_pages: int = 3, vo
     cands = recherche(requete or citation, n=6, officiel=True) + recherche(requete or citation, n=6)
     vus, uniques = set(), []
     for c in cands:
-        if c["url"] in vus or "news.google.com" in c["url"]:
+        if c["url"] in vus or "news.google.com" in c["url"] or not url_utile(c["url"]):
             continue
         vus.add(c["url"])
         if partisan(c["url"]):
@@ -659,7 +667,7 @@ def raisons(citation: str, requete: str, personnes: list, max_pages: int = 2) ->
     cands = recherche(q, n=6, officiel=True) + recherche(q, n=6)
     vus, choisis = set(), []
     for c in cands:
-        if c["url"] in vus or "news.google.com" in c["url"]:
+        if c["url"] in vus or "news.google.com" in c["url"] or not url_utile(c["url"]):
             continue
         vus.add(c["url"])
         pert = len(cible & mots(c["titre"] + " " + c["extrait"]))
@@ -738,7 +746,7 @@ def chasse(citation: str, personnes: list, max_pages: int = 5) -> list:
         pass
     vus, notes = set(), []
     for c in cands:
-        if c["url"] in vus or "news.google.com" in c["url"]:
+        if c["url"] in vus or "news.google.com" in c["url"] or not url_utile(c["url"]):
             continue
         vus.add(c["url"])
         if partisan(c["url"]):
@@ -889,7 +897,15 @@ def recherche_google(citation: str, personnes: list, compteur=None) -> list:
         def vrai_lien(l):  # les liens Google sont des redirections : on récupère l'adresse réelle
             try:
                 rr = httpx.get(l["url"], timeout=10, follow_redirects=True, headers={"User-Agent": UA})
-                return {"titre": l["titre"], "url": str(rr.url)}
+                u = str(rr.url)
+                if not url_utile(u):  # page anti-robot de Google : la vraie adresse est dans « continue= »
+                    from urllib.parse import urlparse, parse_qs
+                    u = (parse_qs(urlparse(u).query).get("continue") or [""])[0]
+                    for h in getattr(rr, "history", []) or []:
+                        hu = str(h.url)
+                        if not u and url_utile(hu) and "vertexaisearch" not in hu:
+                            u = hu
+                return {"titre": l["titre"], "url": u or l["url"]}
             except Exception:
                 return l
         with ThreadPoolExecutor(max_workers=5) as ex:
