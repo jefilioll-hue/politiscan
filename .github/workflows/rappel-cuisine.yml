@@ -1,0 +1,22 @@
+name: Rappel cuisine de 18 h
+on:
+  schedule:
+    - cron: "20 15,16 * * *" # 17 h 20 à Paris, été comme hiver
+  workflow_dispatch:
+permissions: {}
+jobs:
+  rappel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - run: |
+          U=https://politiscan-qpmd.onrender.com/cuisine-api/rappel
+          H=$(TZ=Europe/Paris date +%-H)
+          if [ "$H" -lt 17 ] || [ "$H" -gt 20 ]; then echo "Pas l'heure"; exit 0; fi
+          if [ "$H" -eq 17 ]; then
+            M=$(( $(TZ=Europe/Paris date -d "18:00" +%s) - $(date +%s) ))
+            [ "$M" -gt 120 ] && sleep $((M - 120))
+            curl -s -o /dev/null -m 100 -X POST "$U" || true
+            while [ "$(TZ=Europe/Paris date +%-H)" -lt 18 ]; do sleep 5; done
+          fi
+          curl -sf --retry 5 --retry-all-errors --retry-delay 15 -m 100 -X POST "$U"

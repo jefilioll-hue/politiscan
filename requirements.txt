@@ -7,3 +7,5 @@ ddgs>=9.0
 yt-dlp
 trafilatura>=2.0
 psycopg[binary]>=3.2
+pywebpush>=2.0
+tzdata

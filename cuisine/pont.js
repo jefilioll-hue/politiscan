@@ -26,9 +26,20 @@ window.cuisine={cle:()=>cle,seul:()=>lire(KX)||cle,passer:()=>ecr(KX,'1'),
   file=[];for(const c of['stock','liste','prix','produits','recettes','envies','semaine','couple'])for(const i in l[c]||{})file.push([c,i,l[c][i]]);
   if(hi)for(const i of hi.split(','))if(!l.stock?.[i])file.push(['stock',i,{nom:i}]);ecr(KF,JSON.stringify(file));location.hash='cle='+cle;location.reload()},
  async inviter(b){const u=lien();try{if(navigator.share){await navigator.share({title:'On mange quoi ?',text:'Notre cuisine partagée',url:u});return}}catch(e){if(e.name==='AbortError')return}try{await navigator.clipboard.writeText(u);b.textContent='Lien copié'}catch{b.textContent=u}}};
+// rappel de 18 h
+const b64=x=>Uint8Array.from(atob(x.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-x.length%4)%4)),c=>c.charCodeAt(0));
+const iphone=/iPhone|iPad/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1),installe=navigator.standalone||matchMedia('(display-mode:standalone)').matches;
+async function rappel(){const b=$('r-on'),t=$('r-txt');if(!b)return;$('rappel').hidden=!cle;const ok='serviceWorker'in navigator&&'PushManager'in window&&'Notification'in window;
+ if(!ok){b.hidden=true;t.textContent=iphone&&!installe?'Pour l’activer sur iPhone : dans Safari, touche Partager, « Sur l’écran d’accueil », puis ouvre l’appli depuis son icône et reviens ici.':'Ce navigateur ne gère pas les notifications.';return}
+ const s=await navigator.serviceWorker.getRegistration().then(r=>r?.pushManager.getSubscription()).catch(()=>null);b.hidden=false;b.dataset.on=s?'1':'';b.textContent=s?'Couper le rappel':'Activer le rappel';t.textContent=s?'Activé sur ce téléphone : le plat du soir et qui cuisine.':'Une notification avec le plat du soir et qui cuisine. À activer sur chaque téléphone.'}
+async function basculer(){const b=$('r-on'),t=$('r-txt');b.disabled=true;try{
+  if(b.dataset.on){const s=await(await navigator.serviceWorker.ready).pushManager.getSubscription();if(s){await api('/desabonner',{sub:s.toJSON()});await s.unsubscribe()}await rappel()}
+  else{if(await Notification.requestPermission()!=='granted'){t.textContent='Les notifications sont refusées. Autorise-les dans les réglages du téléphone, puis réessaie.';b.disabled=false;return}
+   t.textContent='Activation…';const g=await navigator.serviceWorker.ready,s=await g.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64((await api('/cle-push')).cle)}),r=await api('/abonner',{sub:s.toJSON()});await rappel();t.textContent=r.ok?'Activé. Une notification d’essai vient de partir.':'Activé, mais l’essai n’est pas parti. Le rappel réessaiera ce soir.'}
+ }catch(e){t.textContent=e?.m||'Ça n’a pas marché. Réessaie dans une minute.'}b.disabled=false}
 addEventListener('hashchange',()=>{const n=/^#cle=([\w-]{24,64})$/.exec(location.hash)?.[1];if(n&&n!==cle)location.reload()});
 let n=0;setInterval(()=>{n++;if(!document.hidden&&(ko<3||n%5===0))tour()},4000);addEventListener('online',tour);document.addEventListener('visibilitychange',()=>{if(!document.hidden)tour()});
-document.addEventListener('DOMContentLoaded',()=>{tour();if(!window.cuisine.seul())$('bienvenue').hidden=false;$('invite').hidden=!cle;$('solo').hidden=!!cle;
+document.addEventListener('DOMContentLoaded',()=>{tour();rappel();$('r-on').onclick=basculer;$('b-lien').onsubmit=e=>{e.preventDefault();const k=/cle=([\w-]{24,64})/.exec($('b-url').value)?.[1];if(k){location.hash='cle='+k;location.reload()}else $('b-msg').textContent='Ce lien n’est pas complet : il doit contenir « cle= ».'};if(!window.cuisine.seul())$('bienvenue').hidden=false;$('invite').hidden=!cle;$('solo').hidden=!!cle;
  $('b-form').onsubmit=async e=>{e.preventDefault();const b=$('b-go');b.disabled=true;$('b-msg').textContent='Création… ça peut prendre une minute si le serveur dormait.';try{await window.cuisine.creer($('b-code').value)}catch(x){$('b-msg').textContent=x?.m||'Le serveur ne répond pas. Réessaie dans une minute.';b.disabled=false}};
  $('b-solo').onclick=()=>{window.cuisine.passer();$('bienvenue').hidden=true};$('b-inv').onclick=e=>window.cuisine.inviter(e.currentTarget);$('b-re').onclick=()=>{$('bienvenue').hidden=false}});
 if('serviceWorker'in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
