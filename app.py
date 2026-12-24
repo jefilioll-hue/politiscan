@@ -20,6 +20,7 @@ from pathlib import Path
 
 import httpx
 import base as officiel
+import cuisine
 import memoire
 import sources
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -31,6 +32,7 @@ HERE = Path(__file__).parent
 PAGE = (HERE / "page.html").read_text(encoding="utf-8")
 
 app = FastAPI()
+app.mount("/cuisine-api", cuisine.app)  # appli « On mange quoi ? », voir cuisine.py et cuisine/
 JOBS: dict = {}
 LOCK = threading.Lock()
 

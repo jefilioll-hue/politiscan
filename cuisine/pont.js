@@ -1,0 +1,35 @@
+// Remplace le stockage de Claude : même interface, données gardées par le serveur, file d'attente si le réseau manque.
+(()=>{
+const API=/^(localhost|127\.)/.test(location.hostname)?'http://127.0.0.1:8765/cuisine-api':'https://politiscan-qpmd.onrender.com/cuisine-api',KC='cuisine-cle',KF='cuisine-file',KX='cuisine-seul';
+const lire=k=>{try{return localStorage.getItem(k)}catch{return null}},ecr=(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch{}};
+const h=location.hash.slice(1),hc=/^cle=([\w-]{24,64})$/.exec(h)?.[1],hi=/^import=([a-z0-9,-]+)$/.exec(h)?.[1];
+let cle=hc||lire(KC);if(hc&&hc!==lire(KC)){ecr(KC,hc);ecr(KF,null)}
+if(cle&&!hc&&!hi)history.replaceState(null,'','#cle='+cle);
+let file=[];try{file=JSON.parse(lire(KF))||[]}catch{}
+let v='',docs=null,subs={},envoi=false,mort=false,ko=0;
+const $=i=>document.getElementById(i),lien=()=>location.origin+location.pathname+'#cle='+cle;
+const etat=t=>{const e=$('sync');if(e){e.textContent=t;e.hidden=!t}};
+async function api(p,body){const c=new AbortController(),t=setTimeout(()=>c.abort(),75000);try{const r=await fetch(API+p,{method:body?'POST':'GET',cache:'no-store',signal:c.signal,headers:{'X-Cuisine':cle||'',...(body?{'Content-Type':'application/json'}:{})},body:body&&JSON.stringify(body)});if(!r.ok){let m='';try{m=(await r.json()).detail}catch{}throw{code:r.status,m:typeof m==='string'?m:''}}return await r.json()}finally{clearTimeout(t)}}
+function diffuser(){if(!docs)return;const d=JSON.parse(JSON.stringify(docs));for(const[c,i,x]of file){d[c]??={};x?d[c][i]=x:delete d[c][i]}
+ for(const c in subs)subs[c]({metadata:{fromCache:false},docs:Object.entries(d[c]||{}).map(([id,x])=>({id,data:()=>x}))})}
+async function tour(){if(envoi||mort||!cle)return;envoi=true;
+ try{while(file.length){const lot=file.slice(0,100);try{await api('/ecrire',{ops:lot})}catch(e){if(e.code===422||e.code===413){etat('Une modification a été refusée : '+(e.m||'trop longue'));file.splice(0,lot.length);ecr(KF,JSON.stringify(file));continue}throw e}
+   if(docs)for(const[c,i,x]of lot){docs[c]??={};x?docs[c][i]=x:delete docs[c][i]}file.splice(0,lot.length);ecr(KF,JSON.stringify(file))}
+  const r=await api('/etat?v='+v);if(r.docs){v=r.v;docs=r.docs}ko=0;etat('');if(r.docs)diffuser()}
+ catch(e){ko++;if(e?.code===401){mort=true;etat('Ce lien de cuisine ne marche pas. Redemande le lien complet.')}else etat(docs?'Hors connexion. Vos modifications partiront dès que le réseau revient.':'Connexion à votre cuisine… Ça peut prendre une minute si personne ne l’a ouverte récemment.')}
+ envoi=false}
+const op=(p,x)=>{const[c,i]=p.split('/');file=file.filter((o,n)=>(envoi&&n<100)||o[0]!==c||o[1]!==i);file.push([c,i,x]);ecr(KF,JSON.stringify(file));tour();return Promise.resolve()};
+const db={doc:p=>({set:x=>op(p,x),delete:()=>op(p,null)}),collection:c=>({onSnapshot:f=>{subs[c]=f;if(docs)diffuser();return()=>delete subs[c]}})};
+window.claude={use:n=>Promise.resolve(n==='db'&&cle?db:null)};
+window.cuisine={cle:()=>cle,seul:()=>lire(KX)||cle,passer:()=>ecr(KX,'1'),
+ async creer(code){const r=await api('/creer',{code});cle=r.cle;ecr(KC,cle);ecr(KX,null);let l={};try{l=JSON.parse(lire('onmangequoi1'))||{}}catch{}
+  file=[];for(const c of['stock','liste','prix','produits','recettes','envies','semaine','couple'])for(const i in l[c]||{})file.push([c,i,l[c][i]]);
+  if(hi)for(const i of hi.split(','))if(!l.stock?.[i])file.push(['stock',i,{nom:i}]);ecr(KF,JSON.stringify(file));location.hash='cle='+cle;location.reload()},
+ async inviter(b){const u=lien();try{if(navigator.share){await navigator.share({title:'On mange quoi ?',text:'Notre cuisine partagée',url:u});return}}catch(e){if(e.name==='AbortError')return}try{await navigator.clipboard.writeText(u);b.textContent='Lien copié'}catch{b.textContent=u}}};
+addEventListener('hashchange',()=>{const n=/^#cle=([\w-]{24,64})$/.exec(location.hash)?.[1];if(n&&n!==cle)location.reload()});
+let n=0;setInterval(()=>{n++;if(!document.hidden&&(ko<3||n%5===0))tour()},4000);addEventListener('online',tour);document.addEventListener('visibilitychange',()=>{if(!document.hidden)tour()});
+document.addEventListener('DOMContentLoaded',()=>{tour();if(!window.cuisine.seul())$('bienvenue').hidden=false;$('invite').hidden=!cle;$('solo').hidden=!!cle;
+ $('b-form').onsubmit=async e=>{e.preventDefault();const b=$('b-go');b.disabled=true;$('b-msg').textContent='Création… ça peut prendre une minute si le serveur dormait.';try{await window.cuisine.creer($('b-code').value)}catch(x){$('b-msg').textContent=x?.m||'Le serveur ne répond pas. Réessaie dans une minute.';b.disabled=false}};
+ $('b-solo').onclick=()=>{window.cuisine.passer();$('bienvenue').hidden=true};$('b-inv').onclick=e=>window.cuisine.inviter(e.currentTarget);$('b-re').onclick=()=>{$('bienvenue').hidden=false}});
+if('serviceWorker'in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
+})();
