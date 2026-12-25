@@ -22,7 +22,7 @@ from pydantic import BaseModel
 import memoire
 
 CODE = os.environ.get("ACCESS_CODE", "").strip()
-COLS = {"stock", "liste", "prix", "produits", "recettes", "envies", "semaine", "couple"}
+COLS = {"stock", "liste", "prix", "produits", "recettes", "envies", "semaine", "couple", "gouts", "avis"}
 MAX_CUISINES, MAX_DOCS, MAX_TAILLE, MAX_OPS = 10, 3000, 8000, 200
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 # la clé voyage dans un en-tête, jamais dans un cookie : toute origine peut appeler sans risque
@@ -40,10 +40,14 @@ class Creation(BaseModel):
 class Abonnement(BaseModel):
     sub: dict
     qui: str = ""
+    r: bool = True
+    c: bool = True
+    essai: bool = True
 
 
 class Ecriture(BaseModel):
     ops: list
+    de: str = ""
 
 
 def _tables():
@@ -113,8 +117,11 @@ def ecrire(e: Ecriture, x_cuisine: str = Header("")):
         ops.append((o[0], o[1], data))
     if len(ops) > MAX_OPS:
         raise HTTPException(413, "Trop de modifications d'un coup.")
+    ajouts = []
     with VERROU:
         for col, i, data in ops:
+            if col == "liste" and data and i not in c["docs"]["liste"]:
+                ajouts.append(i)
             if data is None:
                 memoire._exec("DELETE FROM cuisine_docs WHERE foyer = ? AND col = ? AND id = ?", (fid, col, i))
                 c["docs"][col].pop(i, None)
@@ -125,6 +132,8 @@ def ecrire(e: Ecriture, x_cuisine: str = Header("")):
                               "ON CONFLICT (foyer, col, id) DO UPDATE SET data = excluded.data", (fid, col, i, data))
                 c["docs"][col][i] = json.loads(data)
             c["v"] = secrets.token_hex(6)
+    if ajouts:
+        _signaler(fid, ajouts, e.de[:1000])
     return {"v": c["v"]}
 
 
@@ -135,14 +144,14 @@ VERROU_R = threading.Lock()
 _fait = ""
 
 
-def _noms():
+def _noms(f):
     try:
-        return json.loads((Path(__file__).parent / "cuisine_noms.json").read_text("utf-8"))
+        return json.loads((Path(__file__).parent / f).read_text("utf-8"))
     except OSError:
         return {}
 
 
-NOMS = _noms()
+NOMS, ALIMENTS = _noms("cuisine_noms.json"), _noms("cuisine_ing.json")
 
 
 def _vapid():
@@ -165,10 +174,10 @@ def _vapid():
     return b64(cle.private_numbers().private_value.to_bytes(32, "big")), b64(pub)
 
 
-def _envoyer(sub, titre, texte):
+def _envoyer(sub, titre, texte, genre="ce-soir"):
     from pywebpush import WebPushException, webpush
     try:
-        webpush(sub, json.dumps({"t": titre, "b": texte}, ensure_ascii=False), vapid_private_key=_vapid()[0],
+        webpush({"endpoint": sub["endpoint"], "keys": sub["keys"]}, json.dumps({"t": titre, "b": texte, "g": genre}, ensure_ascii=False), vapid_private_key=_vapid()[0],
                 vapid_claims={"sub": "https://on-mange-quoi-75vb.onrender.com"}, ttl=7200, timeout=15)
         return True
     except WebPushException as e:
@@ -177,6 +186,46 @@ def _envoyer(sub, titre, texte):
     except Exception:
         pass
     return False
+
+
+# --- Articles ajoutés aux courses : un seul message pour tout ce qui arrive en 20 secondes, jamais au téléphone qui ajoute
+ATTENTE: dict = {}
+DELAI = 20
+
+
+def _signaler(fid, ids, de):
+    with VERROU:
+        neuf = fid not in ATTENTE
+        ATTENTE.setdefault(fid, {}).update({i: de for i in ids})
+    if neuf:
+        t = threading.Timer(DELAI, _prevenir, (fid,))
+        t.daemon = True
+        t.start()
+
+
+def _texte_courses(docs, ids):
+    noms = docs["couple"].get("noms") or {}
+    par = {str(docs["liste"][i].get("par") or "") for i in ids}
+    qui = str(noms.get(par.pop()) or "") if len(par) == 1 else ""
+    l = [str(ALIMENTS.get(i) or (docs["produits"].get(i) or {}).get("nom") or i.removeprefix("x-").replace("-", " ")) for i in ids]
+    return (f"{qui} a ajouté aux courses" if qui else "Ajouté aux courses",
+            ", ".join(l[:5]) + (f" et {len(l) - 5} autre{'s' if len(l) > 6 else ''}" if len(l) > 5 else ""))
+
+
+def _prevenir(fid):
+    try:
+        with VERROU:
+            att = ATTENTE.pop(fid, {})
+            docs = json.loads(json.dumps(CACHE[fid]["docs"])) if fid in CACHE else None
+        if not docs:
+            return
+        for (data,) in memoire._exec("SELECT data FROM cuisine_push WHERE foyer = ?", (fid,), fetch=True) or []:
+            s = json.loads(data)
+            ids = [i for i, de in att.items() if i in docs["liste"] and de != s["endpoint"]]
+            if ids and s.get("c", True):
+                _envoyer(s, *_texte_courses(docs, ids), "courses")
+    except Exception as e:
+        print("cuisine, courses :", type(e).__name__, flush=True)
 
 
 def _message(docs, jour):
@@ -220,7 +269,9 @@ def rappeler():
             msg = _message(docs, jour)
             if msg:
                 for (data,) in memoire._exec("SELECT data FROM cuisine_push WHERE foyer = ?", (fid,), fetch=True) or []:
-                    n += _envoyer(json.loads(data), *msg)
+                    s = json.loads(data)
+                    if s.get("r", True):
+                        n += _envoyer(s, *msg)
         _fait = jour
     return n
 
@@ -254,12 +305,12 @@ def _sub(a):
 @app.post("/abonner")
 def abonner(a: Abonnement, x_cuisine: str = Header("")):
     fid, _ = _foyer(x_cuisine)
-    s = _sub(a)
+    s = {**_sub(a), "r": a.r, "c": a.c}
     if memoire._exec("SELECT COUNT(*) FROM cuisine_push WHERE foyer = ? AND endpoint <> ?", (fid, s["endpoint"]), fetch=True)[0][0] >= 8:
         raise HTTPException(409, "Trop de téléphones abonnés.")
     memoire._exec("INSERT INTO cuisine_push (endpoint, foyer, data) VALUES (?, ?, ?) ON CONFLICT (endpoint) DO UPDATE SET "
                   "foyer = excluded.foyer, data = excluded.data", (s["endpoint"], fid, json.dumps(s)))
-    return {"ok": _envoyer(s, "Rappel activé", "Chaque jour à 18 h : le plat du soir et qui cuisine.")}
+    return {"ok": not a.essai or _envoyer(s, "Notifications activées", "Le plat du soir à 18 h, et les articles ajoutés aux courses.")}
 
 
 @app.post("/desabonner")
