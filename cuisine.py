@@ -10,7 +10,7 @@ import re
 import secrets
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
@@ -228,6 +228,12 @@ def _prevenir(fid):
         print("cuisine, courses :", type(e).__name__, flush=True)
 
 
+def _a_finir(docs, jour):
+    demain = (datetime.strptime(jour, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+    l = sorted((str(s.get("d")), str(ALIMENTS.get(k) or s.get("nom") or "")) for k, s in docs["stock"].items() if s.get("d") in (jour, demain))
+    return " À finir d'ici demain : " + ", ".join(n for _, n in l[:4]) + "." if l else ""
+
+
 def _message(docs, jour):
     sem = docs["semaine"]
     m = sem.get(jour + "-soir") or sem.get(jour) or {}
@@ -268,6 +274,7 @@ def rappeler():
                     docs[col][i] = json.loads(data)
             msg = _message(docs, jour)
             if msg:
+                msg = (msg[0], msg[1] + _a_finir(docs, jour))
                 for (data,) in memoire._exec("SELECT data FROM cuisine_push WHERE foyer = ?", (fid,), fetch=True) or []:
                     s = json.loads(data)
                     if s.get("r", True):
