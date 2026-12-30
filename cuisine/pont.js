@@ -6,6 +6,9 @@ const h=location.hash.slice(1),hc=/^cle=([\w-]{24,64})$/.exec(h)?.[1],hi=/^impor
 let cle=hc||lire(KC);if(hc&&hc!==lire(KC)){ecr(KC,hc);ecr(KF,null)}
 if(cle&&!hc&&!hi)history.replaceState(null,'','#cle='+cle);
 let file=[];try{file=JSON.parse(lire(KF))||[]}catch{}
+// une seule fois par téléphone : ce qui a été noté ici sans partir au serveur est envoyé avant d'afficher sa version
+const KR='cuisine-rattrapage';let avant=null;if(!lire(KR))try{avant=JSON.parse(lire('onmangequoi1'))}catch{}
+function rattraper(){if(lire(KR))return;for(const c of['stock','liste','prix','produits','recettes','envies','semaine','couple','gouts','avis'])for(const i in avant?.[c]||{}){const x=avant[c][i],y=docs[c]?.[i];if(!x||typeof x!=='object'||!/^[a-z0-9-]{1,90}$/.test(i)||file.some(o=>o[0]===c&&o[1]===i))continue;const z={...y,...x};if(!y||JSON.stringify(z)!==JSON.stringify(y))file.push([c,i,z])}ecr(KF,JSON.stringify(file));ecr(KR,'1');avant=null}
 let v='',docs=null,subs={},envoi=false,mort=false,ko=0;
 const $=i=>document.getElementById(i),lien=()=>location.origin+location.pathname+'#cle='+cle;
 const etat=t=>{const e=$('sync');if(e){e.textContent=t;e.hidden=!t}};
@@ -15,7 +18,7 @@ function diffuser(){if(!docs)return;const d=JSON.parse(JSON.stringify(docs));for
 async function tour(){if(envoi||mort||!cle)return;envoi=true;
  try{while(file.length){const lot=file.slice(0,100);try{await api('/ecrire',{ops:lot,de:lire(KE)||''})}catch(e){if(e.code===422||e.code===413){etat('Une modification a été refusée : '+(e.m||'trop longue'));file.splice(0,lot.length);ecr(KF,JSON.stringify(file));continue}throw e}
    if(docs)for(const[c,i,x]of lot){docs[c]??={};x?docs[c][i]=x:delete docs[c][i]}file.splice(0,lot.length);ecr(KF,JSON.stringify(file))}
-  const r=await api('/etat?v='+v);if(r.docs){v=r.v;docs=r.docs}ko=0;etat('');if(r.docs)diffuser()}
+  const r=await api('/etat?v='+v);if(r.docs){v=r.v;docs=r.docs;rattraper()}ko=0;etat('');if(r.docs)diffuser()}
  catch(e){ko++;if(e?.code===401){mort=true;etat('Ce lien de cuisine ne marche pas. Redemande le lien complet.')}else etat(docs?'Hors connexion. Vos modifications partiront dès que le réseau revient.':'Connexion à votre cuisine… Ça peut prendre une minute si personne ne l’a ouverte récemment.')}
  envoi=false}
 const op=(p,x)=>{const[c,i]=p.split('/');file=file.filter((o,n)=>(envoi&&n<100)||o[0]!==c||o[1]!==i);file.push([c,i,x]);ecr(KF,JSON.stringify(file));tour();return Promise.resolve()};
@@ -33,7 +36,7 @@ const pref=()=>{try{return{r:true,c:true,...JSON.parse(lire(KP))}}catch{return{r
 async function choisir(e){const b=e.target.closest('[data-pref]');if(!b)return;const p=pref(),k=b.dataset.pref;p[k]=!p[k];b.disabled=true;try{const s=await(await navigator.serviceWorker.ready).pushManager.getSubscription();if(s){await api('/abonner',{sub:s.toJSON(),...p,essai:false});ecr(KP,JSON.stringify(p))}await rappel()}catch(x){$('r-txt').textContent=x?.m||'Ça n’a pas marché. Réessaie dans une minute.'}b.disabled=false}
 async function rappel(){const b=$('r-on'),t=$('r-txt');if(!b)return;$('rappel').hidden=!cle;const ok='serviceWorker'in navigator&&'PushManager'in window&&'Notification'in window;
  if(!ok){b.hidden=true;t.textContent=iphone&&!installe?'Pour l’activer sur iPhone : dans Safari, touche Partager, « Sur l’écran d’accueil », puis ouvre l’appli depuis son icône et reviens ici.':'Ce navigateur ne gère pas les notifications.';return}
- const s=await navigator.serviceWorker.getRegistration().then(r=>r?.pushManager.getSubscription()).catch(()=>null);ecr(KE,s?s.endpoint:null);const p=pref();$('r-opt').hidden=!s;document.querySelectorAll('#r-opt button').forEach(x=>{const o=!!p[x.dataset.pref];x.setAttribute('aria-pressed',o);x.textContent=(o?'✓ ':'')+(x.dataset.pref==='r'?'Plat du soir, 18 h':'Articles ajoutés')});b.className=s?'alt':'go';ecr(KE,s?s.endpoint:null);const p=pref();$('r-opt').hidden=!s;document.querySelectorAll('#r-opt button').forEach(x=>x.setAttribute('aria-pressed',!!p[x.dataset.pref]));b.hidden=false;b.dataset.on=s?'1':'';b.textContent=s?'Tout couper':'Activer les notifications';t.textContent=s?'Activées sur ce téléphone. Choisis ce que tu veux recevoir :':'Le plat du soir à 18 h, et une alerte quand l’autre ajoute un article aux courses. À activer sur chaque téléphone.'}
+ const s=await navigator.serviceWorker.getRegistration().then(r=>r?.pushManager.getSubscription()).catch(()=>null);ecr(KE,s?s.endpoint:null);const p=pref();$('r-opt').hidden=!s;document.querySelectorAll('#r-opt button').forEach(x=>{const o=!!p[x.dataset.pref];x.setAttribute('aria-pressed',o);x.textContent=(o?'✓ ':'')+(x.dataset.pref==='r'?'Plat du soir, 18 h':'Articles ajoutés')});b.className=s?'alt':'go';b.hidden=false;b.dataset.on=s?'1':'';b.textContent=s?'Tout couper':'Activer les notifications';t.textContent=s?'Activées sur ce téléphone. Choisis ce que tu veux recevoir :':'Le plat du soir à 18 h, et une alerte quand l’autre ajoute un article aux courses. À activer sur chaque téléphone.'}
 async function basculer(){const b=$('r-on'),t=$('r-txt');b.disabled=true;try{
   if(b.dataset.on){const s=await(await navigator.serviceWorker.ready).pushManager.getSubscription();if(s){await api('/desabonner',{sub:s.toJSON()});await s.unsubscribe()}await rappel()}
   else{if(await Notification.requestPermission()!=='granted'){t.textContent='Les notifications sont refusées. Autorise-les dans les réglages du téléphone, puis réessaie.';b.disabled=false;return}
