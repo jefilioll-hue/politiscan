@@ -557,6 +557,27 @@ def modeles_groq() -> list:
     return liste
 
 
+def tester_ia():
+    """Au démarrage : une petite question à chaque IA configurée, pour savoir lesquelles répondent vraiment."""
+    essais = []
+    if GROQ_KEY:
+        essais.append(("groq", modeles_groq()[0], lambda m: _groq(m, 'Réponds en JSON : {"ok": true}')))
+    for nom, url, cle_, modeles, jm in AUTRES_IA:
+        if cle_ and modeles:
+            essais.append((nom, modeles[0], lambda m, u=url, k=cle_, j=jm: _openai_compat(u, k, m, 'Réponds en JSON : {"ok": true}', j)))
+    if GEMINI_KEY:
+        essais.append(("gemini", modeles_gemini()[0], lambda m: _gemini(m, 'Réponds en JSON : {"ok": true}')))
+    for nom, m, f in essais:
+        try:
+            extract_json(f(m))
+            print(f"[IA] {nom} ({m}) : OK", flush=True)
+        except Exception as e:
+            print(f"[IA] {nom} ({m}) : ERREUR {type(e).__name__} {str(e)[:150]}", flush=True)
+
+
+threading.Thread(target=lambda: (time.sleep(5), tester_ia()), daemon=True).start()
+
+
 def llm_json(prompt: str, jid: str, attendre: int = 0, gros: bool = False) -> dict:
     """attendre > 0 : si tous les modèles sont en pause, on attend (jusqu'à `attendre` secondes au total) et on réessaie."""
     fin = time.time() + attendre
@@ -586,11 +607,11 @@ def _llm_json(prompt: str, jid: str, gros: bool = False) -> dict:
             chain += [(nom, m) for m in modeles]
     if GROQ_KEY:
         chain += [("groq", m) for m in modeles_groq()]
-    if GEMINI_KEY:
-        chain += [("gemini", m) for m in modeles_gemini()]
     for nom, url, cle_, modeles, jm in AUTRES_IA[1:]:
         if cle_:
             chain += [(nom, m) for m in modeles]
+    if GEMINI_KEY:
+        chain += [("gemini", m) for m in modeles_gemini()[:3]]
     if not chain:
         raise RuntimeError("Aucune clé IA configurée (GROQ_API_KEY ou GEMINI_API_KEY).")
     autres = {nom: (url, cle_, jm) for nom, url, cle_, modeles, jm in AUTRES_IA}
@@ -616,7 +637,7 @@ def _llm_json(prompt: str, jid: str, gros: bool = False) -> dict:
                 JOBS.get(jid, {}).setdefault("modeles", []).append(model)
             return data
         except AccesError as ae:
-            COOLDOWN[model_cle] = time.time() + 6 * 3600
+            COOLDOWN[model_cle] = time.time() + 24 * 3600
             QUOTA_INFO[model_cle] = "accès refusé (abonnement ou clé) : " + str(ae)[:120]
             errors.append(f"{model} : accès refusé par {prov} (abonnement requis ou clé à refaire)")
         except QuotaError as qe:
@@ -1424,11 +1445,11 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                                         for x in pr if x["type"] == "factcheck"), None))
         return i, pr, len(hits)
 
-    # recherche des preuves en parallèle, bornée à 50 s : un fait trop long à documenter part avec ce qu'on a
+    # recherche des preuves en parallèle, bornée à 65 s : un fait trop long à documenter part avec ce qu'on a
     from concurrent.futures import wait as _attendre
     ex_c = ThreadPoolExecutor(max_workers=8)
     futs = {ex_c.submit(collecte, i): i for i in faits_idx}
-    finis, en_retard = _attendre(futs, timeout=50)
+    finis, en_retard = _attendre(futs, timeout=65)
     for f_ in finis:
         try:
             i, pr, nh = f_.result()
@@ -1534,6 +1555,10 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
                                         note=calibrer(vb, as_int(x.get("note"))),
                                         detail=court_detail(x))
                 log(jid, f"paquet {n + 1}/{total} : {len(recus)} verdicts reçus pour {len(paquet)} faits")
+                oublies = [i_ for i_ in paquet if i_ not in attribues]
+                if oublies and len(paquet) > 1 and limite["fin"] is None:
+                    for k in range(0, len(oublies), 2):
+                        juger_un(n, oublies[k:k + 2], total, attendre)
             except Exception as e:
                 log(jid, "verdict paquet échoué : " + str(e)[:300])
                 for i_ in paquet:
@@ -1543,7 +1568,7 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
     juger(paquets)
     set_job(jid, progress=88)
     log(jid, f"chrono : verdicts principaux à {int(time.time() - t_scan)} s")
-    limite["fin"] = time.time() + 40  # au plus 40 s de rattrapage : le scan doit rester sous 2 min
+    limite["fin"] = time.time() + 70  # au plus 70 s de rattrapage (avant : 40 s, trop court, d'où des « invérifiables »)
 
     # ---- l'IA a parfois oublié des faits (ex : 1 verdict reçu pour 3) ou conclu « invérifiable » malgré des preuves :
     # on rejuge ces faits un par un (prompt court), sans jamais écraser un verdict déjà valable
@@ -1589,7 +1614,9 @@ def analyse(video: Path, meta: dict, jid: str) -> dict:
         log(jid, f"2e passe Google : {len(trouves)}/{len(restants)} faits avec de nouvelles preuves")
         if trouves:
             ids = [i for i, _ in trouves]
-            juger([ids[k:k + 3] for k in range(0, len(ids), 3)], attendre=30)
+            # des preuves viennent d'être trouvées : on les juge toujours (avant, la limite de temps les jetait)
+            limite["fin"] = max(limite["fin"], time.time() + 40)
+            juger([ids[k:k + 3] for k in range(0, len(ids), 3)], attendre=20)
     # ---- dernier recours gratuit : « chasse » (3 formulations, 2 moteurs, plus de pages) pour les faits encore sans verdict
     encore = [i for i in faits_idx if invalide(i)][:5]
     if encore and time.time() > limite["fin"] - 30:
