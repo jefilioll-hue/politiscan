@@ -557,6 +557,43 @@ def modeles_groq() -> list:
     return liste
 
 
+def _taille_modele(mid: str) -> float:
+    m = re.findall(r"(\d+(?:\.\d+)?)b\b", mid.lower())
+    return max((float(x) for x in m), default=0.0)
+
+
+def decouvrir_modeles():
+    """OpenRouter et NVIDIA changent souvent leurs modèles gratuits : on lit leur liste actuelle au démarrage
+    et on garde les plus gros modèles de discussion qui répondent vraiment (avant : noms figés, devenus invalides)."""
+    exclus = ("vision", "embed", "rerank", "reward", "guard", "safety", "coder", "-vl", "audio", "tts", "image",
+              "math", "parse", "nemoretriever", "clip", "kosmos", "deplot", "fuyu", "paligemma", "neva", "vila")
+    for idx, (nom, url, cle_, modeles, jm) in enumerate(AUTRES_IA):
+        if nom not in ("openrouter", "nvidia") or not cle_ or os.environ.get(nom.upper() + "_MODELS"):
+            continue
+        try:
+            base = url.rsplit("/chat/completions", 1)[0]
+            r = httpx.get(base + "/models", headers={"Authorization": f"Bearer {cle_}"}, timeout=20)
+            ids = [m.get("id", "") for m in r.json().get("data", [])]
+            if nom == "openrouter":
+                ids = [i for i in ids if i.endswith(":free")]
+            ids = [i for i in ids if not any(x in i.lower() for x in exclus)]
+            ids.sort(key=lambda i: (-_taille_modele(i), "instruct" not in i.lower()))
+            bons = []
+            for mid in ids[:12]:
+                try:
+                    extract_json(_openai_compat(url, cle_, mid, 'Réponds en JSON : {"ok": true}', jm))
+                    bons.append(mid)
+                except Exception:
+                    continue
+                if len(bons) >= 3:
+                    break
+            if bons:
+                AUTRES_IA[idx] = (nom, url, cle_, bons, jm)
+            print(f"[IA] {nom} : modèles retenus {bons or 'aucun'} (sur {len(ids)} disponibles)", flush=True)
+        except Exception as e:
+            print(f"[IA] {nom} : liste des modèles illisible ({str(e)[:120]})", flush=True)
+
+
 def tester_ia():
     """Au démarrage : une petite question à chaque IA configurée, pour savoir lesquelles répondent vraiment."""
     essais = []
@@ -575,7 +612,7 @@ def tester_ia():
             print(f"[IA] {nom} ({m}) : ERREUR {type(e).__name__} {str(e)[:150]}", flush=True)
 
 
-threading.Thread(target=lambda: (time.sleep(5), tester_ia()), daemon=True).start()
+threading.Thread(target=lambda: (time.sleep(5), decouvrir_modeles(), tester_ia()), daemon=True).start()
 
 
 def llm_json(prompt: str, jid: str, attendre: int = 0, gros: bool = False) -> dict:
@@ -657,7 +694,8 @@ def _llm_json(prompt: str, jid: str, gros: bool = False) -> dict:
                 COOLDOWN[model_cle] = time.time() + 10 * 60  # modèle trop lent en ce moment : on passe au suivant
             elif "503" in m_ or "unavailable" in m_ or "overloaded" in m_:
                 COOLDOWN[model_cle] = time.time() + 2 * 60  # surchargé : on réessaiera dans 2 min
-            elif "404" in m_ or "not found" in m_ or "decommission" in m_ or "403 forbidden" in m_:
+            elif ("404" in m_ or "410" in m_ or "not found" in m_ or "decommission" in m_ or "end of life" in m_
+                  or "403 forbidden" in m_ or "unavailable for free" in m_):
                 COOLDOWN[model_cle] = time.time() + 24 * 3600  # modèle retiré
             errors.append(f"{model} : {str(e)[:120]}")
     en_pause = [f"{pm.split(':', 1)[1]} en pause ({QUOTA_INFO.get(pm, 'quota')[:60]})"
